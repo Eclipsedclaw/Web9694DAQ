@@ -1,0 +1,1398 @@
+"""The web server, without a browser: accounts and roles, a whole run with the simulator, Stop and Kill, a
+server restart during a run, ROOT conversion, the tools, data files, and the page's files.
+
+Every test has its own settings, accounts and save folder in .test_tmp/web/<test>.
+"""
+
+import asyncio
+import contextlib
+import glob
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import unittest
+
+import numpy as np
+from aiohttp.test_utils import TestClient, TestServer
+
+from xiaolab_daq_gui.core.daqconfig import load_config, read_note, save_config
+from xiaolab_daq_gui.core.rawstream import HEADER, index_file, read_samples
+from xiaolab_daq_gui.core import eventbuild
+from xiaolab_daq_gui.web import runs as runs_module
+from xiaolab_daq_gui.web import sequence as sequence_module
+from xiaolab_daq_gui.web.accounts import AccountError, Accounts, check_password, hash_password
+from xiaolab_daq_gui.web import files as files_module
+from xiaolab_daq_gui.web import converter as converter_module
+from xiaolab_daq_gui.web.files import DataFiles, RunRecords, envelope, measure, reference_lines
+from xiaolab_daq_gui.web.settings import PROJECT, ServerSettings, save_settings
+from xiaolab_daq_gui.web.station import Station, default_config
+
+TMP = os.environ.get("XIAOLAB_DAQ_TEST_TMP", os.path.join(os.path.dirname(__file__), "..", ".test_tmp"))
+# real data and programs, when present: in XIAOLAB_DAQ_WORKSPACE, else in the folder above this one
+WORKSPACE = os.environ.get("XIAOLAB_DAQ_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+USER_CONF = os.path.join(WORKSPACE, "ad9694daqtrigchain", "build", "testdaq.conf")
+RUN00001 = os.environ.get("XIAOLAB_DAQ_TEST_RUN") or next(iter(sorted(
+    f for where in ("raw", "run00001/dat", "raw/run00001/dat")     # flat, or in run folders
+    for f in glob.glob(os.path.join(WORKSPACE, "data", "*", "DAQ_yy_data", where, "run00001_file0000_*.dat")))), "")
+RAW2ROOT = os.path.join(WORKSPACE, "ad9694daqtrigchain", "build", "raw2root_new")
+STATIC = PROJECT / "src" / "xiaolab_daq_gui" / "web" / "static"
+CHANGE = {"X-XIAOLAB": "1"}
+NOTE = "Cs-137 源 at 10 cm\nHV 1450 V"
+PASSWORD = "correct horse 42"
+
+
+class EnvelopeTests(unittest.TestCase):
+    def test_raw_and_envelope(self):
+        s = np.full(32042, 8500, dtype=np.uint16)
+        s[12345] = 9000                                     # one spike among 32 000 samples
+        e = envelope(s, 0, None, 400)
+        self.assertEqual(e["mode"], "envelope")
+        self.assertIn(9000, e["y"])                         # the spike survives the thinning
+        self.assertLessEqual(len(e["y"]), 2 * 401)
+        r = envelope(s, 12300, 12400, 400)                  # zoomed in: every sample
+        self.assertEqual((r["mode"], r["x0"], len(r["y"]), r["y"][45]), ("raw", 12300, 100, 9000))
+
+
+class LinesAndMeasureTests(unittest.TestCase):
+    def test_measure(self):
+        """The range's numbers from every sample: a pulse of -50 at sample 30 on a baseline of 100."""
+        s = np.full(100, 100, dtype=np.uint16)
+        s[30], s[31] = 50, 75
+        m = measure(s, 25, 40, 100.0)
+        self.assertEqual((m["x0"], m["x1"], m["n"], m["min"], m["max"], m["peak"], m["peak_at"]), (25, 40, 15, 50, 100, -50.0, 30))
+        self.assertAlmostEqual(m["area"], (-50 - 25) * 2.0)             # ADC x 2 ns per sample
+        self.assertAlmostEqual(m["mean"], (13 * 100 + 50 + 75) / 15)
+        self.assertEqual(measure(s, 90, 200, 100.0)["n"], 10)            # as many samples as the waveform has
+        self.assertEqual(measure(s, 120, 200, 100.0)["n"], 0)
+
+    def test_reference_lines(self):
+        """The trigger at 2*pulse_pre; the threshold below the baseline for negative pulses, above for positive."""
+        cfg = default_config()
+        cfg.global_config.pulse_pre, cfg.global_config.trigmode = 100, 0
+        b = cfg.boards[0]
+        b.pulsePolarity, b.thresholds = 0b100, [100, 120, 140, 0, 0, 0, 0, 0]
+        self.assertEqual(reference_lines(cfg, b.brdID, 1), {"trigger_at": 200, "threshold": -120, "threshold_used": True})
+        self.assertEqual(reference_lines(cfg, b.brdID, 2)["threshold"], 140)
+        cfg.global_config.trigmode = 3                                    # the software trigger uses no threshold
+        self.assertFalse(reference_lines(cfg, b.brdID, 0)["threshold_used"])
+        self.assertIsNone(reference_lines(None, b.brdID, 0)["trigger_at"])     # no settings known
+
+
+class RunRecordTests(unittest.TestCase):
+    def test_which_run_wrote_a_file(self):
+        """A data file listed in a run's run.json (relative paths count from the run folder) has that run's
+        testdaq.conf; its ROOT file too; without testdaq.conf or a run record there is nothing to find."""
+        root = os.path.abspath(os.path.join(TMP, "web", "run_records"))
+        shutil.rmtree(root, ignore_errors=True)
+        run = os.path.join(root, "runs", "20261106_091245")
+        os.makedirs(os.path.join(run, "raw"))
+        cfg = default_config()
+        cfg.global_config.pulse_pre, cfg.global_config.pulse_post = 96, 2000
+        save_config(cfg, os.path.join(run, "testdaq.conf"))
+        with open(os.path.join(run, "run.json"), "w") as f:
+            json.dump({"data_files": ["raw/run00004.dat"], "note": "LED test"}, f)
+        broken = os.path.join(root, "runs", "no_conf")
+        os.makedirs(broken)
+        with open(os.path.join(broken, "run.json"), "w") as f:
+            json.dump({"data_files": [os.path.join(root, "x.dat")]}, f)
+        records = RunRecords(lambda: os.path.join(root, "runs"))
+        found = records.find(os.path.join(run, "raw", "run00004.dat"))
+        self.assertEqual((found[0].window_samples, found[1], found[2]), (4194, run, "LED test"))
+        self.assertEqual(records.find(os.path.join(run, "raw", "run00004.root"))[1], run)
+        self.assertIsNone(records.find(os.path.join(root, "x.dat")))
+        self.assertIsNone(records.find(os.path.join(root, "elsewhere.dat")))
+
+
+class AccountTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = os.path.join(TMP, "web", "accounts")
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_accounts(self):
+        h = hash_password("secret-pass")
+        self.assertTrue(check_password("secret-pass", h))
+        self.assertFalse(check_password("secret-pas", h))
+        acc = Accounts(os.path.join(self.dir, "users.json"))
+        acc.add("Alice", "alice-pass", "admin")             # names are lower case
+        acc.add("bob", "bob-password", "operator")
+        self.assertEqual((acc.role("alice"), acc.role("bob"), acc.role("carol")), ("admin", "operator", None))
+        self.assertTrue(acc.verify("alice", "alice-pass"))
+        self.assertFalse(acc.verify("alice", "wrong-pass"))
+        self.assertFalse(acc.verify("nobody", "alice-pass"))
+        for bad in (lambda: acc.add("guest", "long-enough", "viewer"),      # kept for people not signed in
+                    lambda: acc.add("x", "long-enough", "viewer"),          # too short a name
+                    lambda: acc.add("carol", "short", "viewer"),            # too short a password
+                    lambda: acc.set_role("alice", "operator"),              # the last admin
+                    lambda: acc.remove("alice")):
+            with self.assertRaises(AccountError):
+                bad()
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.dir, "users.json")).st_mode), 0o600)
+        other = Accounts(os.path.join(self.dir, "users.json"))      # e.g. the command line, while the server runs
+        other.set_role("bob", "viewer")
+        self.assertEqual(acc.role("bob"), "viewer")                 # the server sees the change
+
+
+class WebTestCase(unittest.IsolatedAsyncioTestCase):
+    """A server of its own for every test, with the simulator."""
+
+    convert_to_root = False
+    settings_extra: dict = {}
+
+    async def asyncSetUp(self):
+        self.root = os.path.abspath(os.path.join(TMP, "web", self.id().rsplit(".", 1)[-1]))
+        shutil.rmtree(self.root, ignore_errors=True)
+        os.makedirs(os.path.join(self.root, "raw"))
+        self._env = {k: os.environ.get(k) for k in ("XDG_CONFIG_HOME", "XDG_STATE_HOME")}
+        os.environ["XDG_CONFIG_HOME"] = os.path.join(self.root, "config")
+        os.environ["XDG_STATE_HOME"] = os.path.join(self.root, "state")
+        cfg = load_config(USER_CONF)[0] if os.path.exists(USER_CONF) else default_config()
+        cfg.global_config.rawdataFileDir = os.path.join(self.root, "raw")
+        cfg.global_config.daqruntime = 4
+        self.conf = os.path.join(self.root, "test.conf")
+        save_config(cfg, self.conf)
+        values = dict(config_file=self.conf, use_simulator=True, simulator_options="--short 0.1 --missing 0.03 --seed 3",
+                      runs_dir=os.path.join(self.root, "runs"), refresh_ms=200, convert_to_root=self.convert_to_root,
+                      data_dirs=[os.path.join(self.root, "data")])
+        values.update(self.settings_extra)
+        save_settings(ServerSettings(**values))
+        os.makedirs(os.path.join(self.root, "data"))
+        self.client = await self.start_server()
+        acc = self.station.accounts
+        acc.add("admin1", PASSWORD, "admin")
+        acc.add("oper1", PASSWORD, "operator")
+        acc.add("view1", PASSWORD, "viewer")
+
+    async def start_server(self):
+        from xiaolab_daq_gui.web.server import create_app
+        self.station = Station()
+        client = TestClient(TestServer(create_app(self.station)))
+        await client.start_server()
+        return client
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        for k, v in self._env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    async def login(self, name, password=PASSWORD, client=None):
+        client = client or self.client
+        r = await client.post("/api/login", json={"name": name, "password": password}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+
+    async def logout(self):
+        await self.client.post("/api/logout", headers=CHANGE)
+
+    async def wait(self, condition, timeout_s, what="it"):
+        end = time.time() + timeout_s
+        while time.time() < end:
+            if await condition():
+                return
+            await asyncio.sleep(0.1)
+        self.fail(f"{what} did not happen within {timeout_s} s")
+
+    async def run_state(self):
+        r = await self.client.get("/api/state")
+        return (await r.json())["run"]
+
+
+class RoleTests(WebTestCase):
+    async def test_who_may_do_what(self):
+        c = self.client
+        me = await (await c.get("/api/me")).json()
+        self.assertEqual((me["user"], me["role"]), (None, "viewer"))       # a guest views
+        self.assertEqual((await c.get("/api/state")).status, 200)
+        self.assertEqual((await c.post("/api/run/start")).status, 403)    # no page header: refused
+        self.assertEqual((await c.post("/api/run/start", headers=CHANGE)).status, 401)
+        r = await c.post("/api/login", json={"name": "oper1", "password": "wrong-password"}, headers=CHANGE)
+        self.assertEqual(r.status, 401)
+        await self.login("view1")
+        self.assertEqual((await c.post("/api/run/start", headers=CHANGE)).status, 403)
+        self.assertEqual((await c.post("/api/links/check", headers=CHANGE)).status, 200)    # viewers may ping
+        await self.login("oper1")
+        self.assertEqual((await (await c.get("/api/me")).json())["role"], "operator")
+        self.assertEqual((await c.get("/api/run/preview")).status, 200)
+        self.assertEqual((await c.get("/api/users")).status, 403)
+        r = await c.put("/api/settings", json={"changes": {"guests": False}}, headers=CHANGE)
+        self.assertEqual(r.status, 403)                                    # only admins decide about guests
+
+        await self.login("admin1")
+        r = await c.post("/api/users", json={"name": "carol", "password": "carol-pass", "role": "viewer"},
+                         headers=CHANGE)
+        self.assertEqual(r.status, 200)
+        r = await c.put("/api/users/carol", json={"role": "operator"}, headers=CHANGE)
+        self.assertEqual(r.status, 200)
+        self.assertEqual(self.station.accounts.role("carol"), "operator")
+        r = await c.put("/api/users/admin1", json={"role": "viewer"}, headers=CHANGE)
+        self.assertEqual(r.status, 400)                                    # the last admin stays admin
+        self.assertEqual((await c.delete("/api/users/carol", headers=CHANGE)).status, 200)
+        r = await c.put("/api/settings", json={"changes": {"guests": False}}, headers=CHANGE)
+        self.assertEqual(r.status, 200)
+        activity = (await (await c.get("/api/activity")).json())["activity"]
+        self.assertIn("added an account", [a["action"] for a in activity])
+
+        await self.logout()
+        self.assertEqual((await c.get("/api/state")).status, 401)          # no guests now
+        self.assertEqual((await c.get("/api/me")).status, 200)             # but the page can show the sign-in
+        self.assertEqual((await c.get("/api/state", headers={"Host": "evil.example:80"})).status, 403)
+        await self.login("view1")
+        r = await c.post("/api/links/check", headers={**CHANGE, "Origin": "http://evil.example"})
+        self.assertEqual(r.status, 403)                                    # a foreign page cannot act
+        # wrong passwords of a name are tried one at a time, each waiting longer (0.5 s, 1 s, 2 s, ...), also when
+        # they come at once; the right password still signs in afterwards (a name is never locked out)
+        t0 = time.monotonic()
+        wrong = await asyncio.gather(*[c.post("/api/login", json={"name": "view1", "password": "nope-nope"},
+                                              headers=CHANGE) for _ in range(3)])
+        self.assertEqual(sorted(r.status for r in wrong), [401, 401, 401])
+        self.assertGreater(time.monotonic() - t0, 3.4)                     # 0.5 + 1 + 2 s, one after the other
+        r = await c.post("/api/login", json={"name": "view1", "password": PASSWORD}, headers=CHANGE)
+        self.assertEqual(r.status, 200)
+
+
+class RunTests(WebTestCase):
+    convert_to_root = True
+
+    async def test_whole_run(self):
+        """An operator starts a run; a viewer's page follows it live; run.json, ROOT, files afterwards."""
+        await self.login("oper1")
+        ws = await self.client.ws_connect("/api/events")
+        hello = await ws.receive_json(timeout=10)
+        self.assertEqual(hello["type"], "hello")
+        self.assertFalse(hello["state"]["run"]["active"])
+        r = await self.client.post("/api/run/start", json={"note": NOTE}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        run_dir = (await r.json())["run_dir"]
+        self.assertEqual((await self.client.post("/api/run/start", headers=CHANGE)).status, 409)  # one at a time
+        seen, phases, live_ok, stats = set(), set(), False, None
+        end = time.time() + 60
+        while time.time() < end:
+            msg = await ws.receive_json(timeout=30)
+            seen.add(msg["type"])
+            if msg["type"] == "stats":
+                stats = msg["stats"]
+            if msg["type"] == "run":
+                run = msg["run"]
+                phases.add(run.get("phase") if run["active"] else "ended")
+                if run["active"] and run["phase"] == "running" and not live_ok:
+                    live = await (await self.client.get("/api/live/waveforms?board=1&bins=300")).json()
+                    live_ok = any(ch.get("data") for ch in live["channels"])
+                if not run["active"]:
+                    break
+        await ws.close()
+        self.assertIn("running", phases)
+        self.assertIn("ended", phases)
+        self.assertTrue({"log", "stats"} <= seen, seen)
+        self.assertTrue(live_ok, "the live waveforms showed no data")
+        # every card's counters: triggers, the rate of the simulator's 1 Hz software trigger, seconds since the last
+        cfg = load_config(os.path.join(run_dir, "testdaq.conf"))[0]
+        self.assertEqual(sorted(stats["boards"]), sorted(str(b.brdID) for b in cfg.boards))
+        for b in stats["boards"].values():
+            self.assertGreaterEqual(b["triggers"], 3)
+            self.assertTrue(0.5 < b["recent_rate"] < 2, b)
+            self.assertIsNotNone(b["age"])
+        master = str(cfg.boards[0].brdID)                  # the Triggers tile: of the master card
+        self.assertEqual(stats["totals"]["triggers"], stats["boards"][master]["triggers"])
+        self.assertTrue(0.5 < stats["totals"]["trigger_rate"] < 2)
+        with open(os.path.join(run_dir, "run.json")) as f:
+            summary = json.load(f)
+        self.assertEqual((summary["phase"], summary["exit_code"], summary["started_by"]), ("finished", 0, "oper1"))
+        dat = summary["data_files"][0]
+        self.assertEqual(summary["waveforms_in_files"], len(index_file(dat)))
+        # the data file is converted to ROOT after the run, and checked
+        await self.wait(lambda: self._converted(dat), 90, "the ROOT conversion")
+        root = dat[:-4] + ".root"
+        with open(os.path.join(run_dir, "run.json")) as f:
+            self.assertEqual(json.load(f)["root_files"][os.path.basename(dat)]["status"], "ok")
+        # the ROOT file and the .dat file show the same waveforms and counts
+        views = {}
+        for path in (dat, root):
+            w = await (await self.client.get("/api/files/waveforms", params={"path": path, "board": "1", "trigger": "1",
+                                                                             "bins": "500"})).json()
+            o = await (await self.client.get("/api/files/overview", params={"path": path})).json()
+            views[path] = ([ch.get("data") for ch in w["channels"]], o["totals"])
+        self.assertTrue(all(views[root][0]))
+        self.assertEqual(views[dat], views[root])
+        info = await (await self.client.get("/api/files/info", params={"path": root})).json()
+        self.assertEqual(info["waveforms"], summary["waveforms_in_files"])
+        r = await self.client.get("/api/files/info", params={"path": "/etc/passwd"})
+        self.assertEqual(r.status, 403)                                    # only the data folders
+        await self._compared_with_the_run(run_dir, dat)
+        await self._lines_and_measure(run_dir, dat)
+        await self._kept_with_the_data(run_dir, dat)
+
+    async def _kept_with_the_data(self, run_dir, dat):
+        """The run's configuration and note: in the run folder, in run.json, and as NAME.conf next to the data;
+        a copy of the data with its NAME.conf is still compared with those settings."""
+        conf = dat[:-4] + ".conf"
+        cfg = load_config(os.path.join(run_dir, "testdaq.conf"))[0]
+        self.assertEqual(load_config(conf)[0], cfg)                          # the same settings, readable
+        self.assertEqual(read_note(conf), NOTE)
+        self.assertEqual(read_note(os.path.join(run_dir, "testdaq.conf")), NOTE)
+        with open(conf, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("ended ", text)
+        self.assertIn(os.path.basename(dat), text)
+        with open(os.path.join(run_dir, "run.json")) as f:
+            summary = json.load(f)
+        self.assertEqual((summary["note"], summary["config_files"]), (NOTE, [conf]))
+        self.assertEqual(self.station.run_note, NOTE)                         # and the next runs keep it
+        info = await (await self.client.get("/api/files/info", params={"path": dat})).json()
+        self.assertEqual(info["settings"]["note"], NOTE)
+        copy = os.path.join(self.root, "data", "copy2.dat")
+        shutil.copy(dat, copy)
+        shutil.copy(conf, copy[:-4] + ".conf")
+        self.station.cfg.global_config.pulse_post += 500                      # the server's settings differ
+        info = await (await self.client.get("/api/files/info", params={"path": copy})).json()
+        s = info["settings"]
+        self.assertEqual((s["source"], s["expected"], s["note"], s["conf"]), ("conf", cfg.window_samples, NOTE, "copy2.conf"))
+
+    async def _lines_and_measure(self, run_dir, dat):
+        """A range to measure comes back per channel, from the full samples; the lines from the run's settings."""
+        cfg = load_config(os.path.join(run_dir, "testdaq.conf"))[0]
+        q = {"path": dat, "board": "1", "trigger": "0", "bins": "300", "m0": "100", "m1": "160"}
+        w = await (await self.client.get("/api/files/waveforms", params=q)).json()
+        records = {r.chid: r for r in reversed(index_file(dat)) if r.brdID == 1}
+        for ch in w["channels"]:
+            self.assertEqual(ch["trigger_at"], 2 * cfg.global_config.pulse_pre)
+            if not ch["present"]:
+                continue
+            m = ch["measure"]
+            self.assertEqual((m["x0"], m["x1"], m["n"]), (100, 160, 60))
+            self.assertLessEqual(m["min"], m["mean"])
+            self.assertLessEqual(m["mean"], m["max"])
+        bad = await self.client.get("/api/files/waveforms", params={**q, "m1": "100"})
+        self.assertEqual(bad.status, 400)                                  # an empty range
+        live = await (await self.client.get("/api/live/waveforms", params={"board": "1", "bins": "300", "m0": "0", "m1": "20"})).json()
+        for ch in live["channels"]:
+            if ch.get("data"):
+                self.assertEqual(ch["measure"]["n"], 20)
+                self.assertAlmostEqual(ch["measure"]["mean"], ch["baseline"])   # the baseline is these 20 samples
+        self.assertTrue(records)
+
+    async def _compared_with_the_run(self, run_dir, dat):
+        """Short means fewer samples than the run's own record length, whatever the server's configuration
+        says today; a file without a run record is compared with its most common record length."""
+        full = load_config(os.path.join(run_dir, "testdaq.conf"))[0].window_samples
+        records = index_file(dat)
+        n_short = sum(r.nsamps < full for r in records)
+        self.assertGreater(n_short, 0)                                     # the simulator cuts 10 %
+        g = self.station.cfg.global_config
+        g.pulse_post += 500                                                # another record length now
+        copy = os.path.join(self.root, "data", "copy.dat")
+        shutil.copy(dat, copy)
+        t0 = min(r.ttt for r in records if r.brdID == 1)
+        first = {}                                                         # the records of board 1's trigger 0
+        for r in records:
+            if r.brdID == 1 and r.ttt == t0:
+                first.setdefault(r.chid, r)
+        for path, source in ((dat, "run"), (dat[:-4] + ".root", "run"), (copy, "data")):
+            w = await (await self.client.get("/api/files/waveforms", params={"path": path, "board": "1",
+                                                                             "trigger": "0", "bins": "300"})).json()
+            self.assertEqual((w["settings"]["source"], w["settings"]["expected"]), (source, full), path)
+            for ch in w["channels"]:
+                if ch["chid"] in first:
+                    self.assertEqual(ch["short"], first[ch["chid"]].nsamps < full)
+            o = await (await self.client.get("/api/files/overview", params={"path": path})).json()
+            self.assertEqual(o["totals"]["short"], n_short, path)
+        g.pulse_post -= 500                                                # the server's configuration fits again
+        w = await (await self.client.get("/api/files/info", params={"path": copy})).json()
+        self.assertEqual((w["settings"]["source"], w["settings"]["expected"]), ("server", full))
+
+    async def _converted(self, dat):
+        return os.path.exists(dat[:-4] + ".root") and not self.station.converter.busy()
+
+
+class StopTests(WebTestCase):
+    async def test_stop(self):
+        self.station.cfg.global_config.daqruntime = 60
+        await self.login("oper1")
+        self.assertEqual((await self.client.post("/api/run/start", headers=CHANGE)).status, 200)
+
+        async def running():
+            return (await self.run_state()).get("phase") == "running"
+        await self.wait(running, 30, "the run start")
+        await asyncio.sleep(2)
+        self.assertEqual((await self.client.post("/api/run/stop", headers=CHANGE)).status, 200)
+
+        async def ended():
+            return not (await self.run_state())["active"]
+        await self.wait(ended, 20, "the end after Stop")
+        last = (await self.run_state())["last"]
+        self.assertEqual((last["phase"], last["exit_code"], last["stop_requested"], last["stopped_by"]),
+                         ("finished", 0, True, "oper1"))
+
+
+class KillTests(WebTestCase):
+    async def test_kill(self):
+        """A testDAQ that does not react to Stop can be killed (here: a script that ignores SIGTERM)."""
+        hang = os.path.join(self.root, "hang.sh")
+        with open(hang, "w") as f:
+            f.write("#!/bin/sh\ntrap '' TERM\necho 'Found 8 boards in configuration.'\nwhile true; do sleep 0.2; done\n")
+        os.chmod(hang, 0o755)
+        await self.login("admin1")
+        r = await self.client.put("/api/settings", json={"changes": {"use_simulator": False, "testdaq": hang}},
+                                  headers=CHANGE)
+        self.assertEqual(r.status, 200)
+        old, runs_module.KILL_AFTER_S = runs_module.KILL_AFTER_S, 0.5
+        others, runs_module.running_programs = runs_module.running_programs, lambda names: []   # a real testDAQ of
+        try:                                                                                 # the lab may be running
+            r = await self.client.post("/api/run/start", headers=CHANGE)
+            self.assertEqual(r.status, 200, await r.text())
+
+            async def trapped():            # the script prints only after its trap is set (slow under load)
+                state = await (await self.client.get("/api/state")).json()
+                return any("Found 8 boards" in line[1] for line in state["log"])
+            await self.wait(trapped, 15, "the script's first line")
+            self.assertEqual((await self.client.post("/api/run/kill", headers=CHANGE)).status, 409)   # Stop first
+            await self.client.post("/api/run/stop", headers=CHANGE)
+            await asyncio.sleep(1.5)
+            self.assertTrue((await self.run_state())["active"], "the script should ignore Stop")
+            self.assertEqual((await self.client.post("/api/run/kill", headers=CHANGE)).status, 200)
+
+            async def ended():
+                return not (await self.run_state())["active"]
+            await self.wait(ended, 15, "the end after Kill")
+        finally:
+            runs_module.KILL_AFTER_S = old
+            runs_module.running_programs = others
+        last = (await self.run_state())["last"]
+        self.assertEqual((last["phase"], last["exit_code"], last["killed_by"]), ("failed", -9, "admin1"))
+
+
+class RunFolderTests(WebTestCase):
+    async def test_run_in_its_folder(self):
+        """A run (testDAQ: the simulator behind a script) gets <raw data folder>/runNNNNN/dat with the number after
+        the highest one there; testDAQ is told it; the .dat and its .conf lie there, ROOT files would go to root."""
+        raw = os.path.join(self.root, "raw")
+        open(os.path.join(raw, "run00041_file0000_20261126_000000.dat"), "w").close()     # an older run, flat
+        fake = os.path.join(self.root, "testdaq.sh")
+        with open(fake, "w") as f:
+            f.write(f"#!/bin/sh\nexec {sys.executable} -m xiaolab_daq_gui.testing.fake_testdaq \"$@\"\n")
+        os.chmod(fake, 0o755)
+        await self.login("admin1")
+        r = await self.client.put("/api/settings", json={"changes": {"use_simulator": False, "testdaq": fake}},
+                                  headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        others, runs_module.running_programs = runs_module.running_programs, lambda names: []   # the lab's testDAQ
+        try:
+            p = await (await self.client.get("/api/run/preview")).json()
+            self.assertEqual(p["raw_folder"], os.path.join(raw, "run00042", "dat"))
+            r = await self.client.post("/api/run/start", headers=CHANGE)
+            self.assertEqual(r.status, 200, await r.text())
+
+            async def ended():
+                return not (await self.run_state())["active"]
+            await self.wait(ended, 60, "the end of the run")
+        finally:
+            runs_module.running_programs = others
+        self.assertEqual((await self.run_state())["last"]["phase"], "finished")
+        dats = sorted(glob.glob(os.path.join(raw, "run00042", "dat", "run00042_file*.dat")))
+        self.assertTrue(dats, sorted(os.listdir(raw)))
+        self.assertTrue(os.path.isfile(dats[0][:-4] + ".conf"))
+        (record,) = glob.glob(os.path.join(self.root, "runs", "*", "testdaq.conf"))
+        text = open(record, encoding="utf-8").read()
+        self.assertIn("runNumber=42;", text)
+        self.assertIn(os.path.join(raw, "run00042", "dat"), text)
+        self.assertEqual(converter_module.root_names(dats[0])[0],
+                         os.path.join(raw, "run00042", "root", os.path.basename(dats[0])[:-4] + ".root"))
+        self.assertEqual(files_module.side_conf(converter_module.root_names(dats[0])[0]), dats[0][:-4] + ".conf")
+
+    async def test_runs_one_folder_up(self):
+        """The raw data folder holds no run but the folder above it does (raw/ after its runs were moved up):
+        a start is refused, as the numbers would start again at 0."""
+        os.makedirs(os.path.join(self.root, "run00050", "dat"))
+        await self.login("admin1")
+        r = await self.client.put("/api/settings", json={"changes": {"use_simulator": False}}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        p = await (await self.client.get("/api/run/preview")).json()
+        self.assertTrue(any("start again at 0" in e["message"] for e in p["errors"]), p["errors"])
+
+
+class RestartTests(WebTestCase):
+    async def test_run_goes_on_after_a_restart(self):
+        self.station.cfg.global_config.daqruntime = 6
+        await self.login("oper1")
+        r = await self.client.post("/api/run/start", headers=CHANGE)
+        run_dir = (await r.json())["run_dir"]
+
+        async def running():
+            return (await self.run_state()).get("phase") == "running"
+        await self.wait(running, 30, "the run start")
+        await self.client.close()                       # the server stops (testDAQ goes on) ...
+        self.assertFalse(os.path.exists(os.path.join(run_dir, "run.json")))
+        self.client = await self.start_server()         # ... and a new one starts
+        state = await self.run_state()
+        self.assertTrue(state["active"] and state["reattached"])
+
+        async def ended():
+            return not (await self.run_state())["active"]
+        await self.wait(ended, 40, "the end of the run")
+        with open(os.path.join(run_dir, "run.json")) as f:
+            summary = json.load(f)
+        self.assertEqual((summary["phase"], summary["exit_code"]), ("finished", 0))
+        self.assertEqual(summary["waveforms_in_files"], len(index_file(summary["data_files"][0])))
+        self.assertIn("found a run going after a restart and follows it again",
+                      [a["action"] for a in self.station.activity_log])
+        await self.client.close()                       # one more restart: the page still shows that run
+        self.client = await self.start_server()
+        last = (await self.run_state())["last"]
+        self.assertEqual((last["run_dir"], last["phase"], last["started_by"]), (run_dir, "finished", "oper1"))
+
+
+class DisplayOnlyTests(WebTestCase):
+    """Raw file off: the run is shown live from testDAQ's files in a folder of the server's, each deleted once read;
+    nothing of the data is kept."""
+    convert_to_root = True                                  # nothing to convert all the same
+    settings_extra = {"simulator_options": "--seed 3 --part-bytes 3000000"}     # a new file at every trigger
+
+    def folder_of(self, run_dir):
+        return os.path.join(self.station.state_dir, runs_module.DISPLAY_FOLDER, os.path.basename(run_dir))
+
+    async def ended(self):
+        return not (await self.run_state())["active"]
+
+    async def test_shown_live_nothing_kept(self):
+        self.station.cfg.global_config.writeRawFile = 0
+        await self.login("oper1")
+        p = await (await self.client.get("/api/run/preview")).json()
+        self.assertEqual((p["display_only"], p["raw_folder"], p["errors"]), (True, None, []))
+        r = await self.client.post("/api/run/start", headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        run_dir = (await r.json())["run_dir"]
+        folder = self.folder_of(run_dir)
+        live_ok, most, deleted, refused = False, 0, 0, None
+        end = time.time() + 40
+        while time.time() < end:
+            state, a = await self.run_state(), self.station.runs.active
+            if not state["active"] or a is None:
+                break
+            self.assertEqual((state["data_files"], state["display_only"], state["write_raw"]), ([], True, False))
+            parts = glob.glob(os.path.join(folder, "*.dat"))
+            most, deleted = max(most, len(parts)), max(deleted, len(a.display_gone))
+            if parts and refused is None:                   # the files are the server's own: no page opens them
+                refused = (await self.client.get("/api/files/info", params={"path": parts[0]})).status
+            if state["phase"] == "running" and not live_ok:
+                live = await (await self.client.get("/api/live/waveforms?board=1&bins=300")).json()
+                live_ok = any(ch.get("data") for ch in live["channels"])
+            await asyncio.sleep(0.1)
+        await self.wait(self.ended, 30, "the end of the run")
+        self.assertTrue(live_ok, "the live waveforms showed no data")
+        self.assertEqual(refused, 403)
+        self.assertGreaterEqual(deleted, 2)                 # deleted during the run once read: two wait at most
+        self.assertLessEqual(most, runs_module.DISPLAY_PARTS + 1)       # (a third between two polls)
+        self.assertFalse(os.path.exists(folder))            # the rest when it ended
+        with open(os.path.join(run_dir, "run.json")) as f:
+            summary = json.load(f)
+        self.assertEqual((summary["phase"], summary["display_only"], summary["data_files"], summary["config_files"]),
+                         ("finished", True, [], []))
+        self.assertEqual(summary["waveforms_in_files"], summary["events"])          # every waveform was shown
+        with open(os.path.join(run_dir, "testdaq.log")) as f:
+            self.assertGreaterEqual(f.read().count("data file "), 3)               # testDAQ wrote several files
+        kept = [q for q in glob.glob(os.path.join(self.root, "**", "*"), recursive=True) if q.endswith((".dat", ".root"))]
+        self.assertEqual(kept, [])                          # no data anywhere, nothing converted
+        self.assertEqual(os.listdir(os.path.join(self.root, "raw")), [])
+        b = self.station.cfg.boards[0]                      # the combined view still shows the end of the run
+        traces = ",".join(f"{b.brdID}:{c}" for c in b.enabled_channels()[:2])
+        live = await (await self.client.get("/api/live/combined", params={"traces": traces})).json()
+        self.assertEqual([x["present"] for x in live["traces"]], [True, True], live["traces"])
+        self.assertTrue((await self.run_state())["last"]["display_only"])
+
+    async def test_start_checks(self):
+        """With the cards (not the simulator) Start needs room for the files and a state folder the shell takes;
+        a missing raw data folder is only a warning while the .dat file is not written."""
+        cfg = self.station.cfg.copy()
+        cfg.global_config.writeRawFile = 0
+
+        def errors(free):
+            real, runs_module.disk_free = runs_module.disk_free, lambda path: free
+            try:
+                return [e["message"] for e in self.station.runs.preview(cfg, simulator=False)["errors"]]
+            finally:
+                runs_module.disk_free = real
+        self.assertTrue(any("the live view needs up to" in e for e in errors(10 ** 6)))
+        self.assertFalse(any("the live view" in e for e in errors(10 ** 12)))
+        real_dir, self.station.state_dir = self.station.state_dir, os.path.join(self.root, "state dir")
+        try:
+            self.assertTrue(any("character the shell would read" in e for e in errors(10 ** 12)))
+        finally:
+            self.station.state_dir = real_dir
+        cfg.global_config.rawdataFileDir = os.path.join(self.root, "nowhere")
+        levels = lambda: [q.level for q in runs_module.check_config(cfg) if q.where == "global.rawdataFileDir"]
+        self.assertEqual(levels(), ["warning"])
+        cfg.global_config.writeRawFile = 1
+        self.assertEqual(levels(), ["error"])
+
+    async def test_files_deleted_once_read_or_skipped(self):
+        """A file read to its end is deleted; when testDAQ is two files ahead of the reader the oldest is skipped
+        (said once); a file the server before this one deleted is passed quietly."""
+        d = os.path.join(self.root, "parts")
+        os.makedirs(d)
+        rec = HEADER.pack((0xB1 << 24) | (24 + 2 * 4), 10010, 5, 0) + bytes(8)     # a waveform of 4 samples: 32 bytes
+        paths = [os.path.join(d, f"run00000_file{k:04d}_x.dat") for k in range(5)]
+        for path in paths[1:]:                              # paths[0] was deleted already
+            with open(path, "wb") as f:
+                f.write(rec * 3)
+        cfg = self.station.cfg
+        a = runs_module.Active(self.root, cfg, [], time.time(), "t", True, 0, runs_module.OutputParser(cfg),
+                               runs_module.LiveStats(cfg), display_dir=d)
+        a.followers = [runs_module.RawFollower(p, max_bytes_per_poll=40) for p in paths[:4]]    # a waveform a poll
+        poll = runs_module.RunManager._poll_followers
+        exists = lambda: [os.path.exists(p) for p in paths]
+        skipped = lambda: len([e for e in a.problems if "fell behind" in e])
+        self.assertEqual(len(poll(a)), 1)                   # file 1 begun with files 2 and 3 waiting: skipped
+        self.assertEqual((exists(), skipped()), ([False, False, True, True, True], 1))
+        self.assertEqual(sum(len(poll(a)) for _ in range(4)), 5)    # file 2 read to its end, file 3 begun
+        self.assertEqual(exists(), [False, False, False, True, True])
+        a.followers.append(runs_module.RawFollower(paths[4], max_bytes_per_poll=40))
+        poll(a), poll(a)                                    # file 3 read to its end: deleted, not skipped
+        self.assertEqual((exists(), skipped(), a.display_gone), ([False, False, False, False, True], 1, paths[:4]))
+        self.assertFalse([e for e in a.problems if "could not delete" in e])
+        for f in a.followers:
+            f.close()
+
+    async def test_restart_and_leftovers(self):
+        """A server started during such a run follows it and deletes its folder at the end; a folder left by a run
+        that ended while no server ran is deleted at the next start, never what a link in it points to."""
+        self.station.cfg.global_config.writeRawFile = 0
+        self.station.cfg.global_config.daqruntime = 6
+        await self.login("oper1")
+        run_dir = (await (await self.client.post("/api/run/start", headers=CHANGE)).json())["run_dir"]
+        folder = self.folder_of(run_dir)
+
+        async def running():
+            return (await self.run_state()).get("phase") == "running"
+        await self.wait(running, 30, "the run start")
+        await self.client.close()
+        self.client = await self.start_server()
+        self.assertEqual(self.station.runs.active.display_dir, folder)
+        self.assertTrue(os.path.isdir(folder))              # the run going keeps its folder
+        await self.wait(self.ended, 40, "the end of the run")
+        self.assertFalse(os.path.exists(folder))
+        with open(os.path.join(run_dir, "run.json")) as f:
+            self.assertEqual(json.load(f)["display_only"], True)
+        old = os.path.join(self.station.state_dir, runs_module.DISPLAY_FOLDER, "20200101_000000")
+        os.makedirs(old)
+        outside = os.path.join(self.root, "outside.txt")
+        with open(outside, "w") as f:
+            f.write("kept")
+        open(os.path.join(old, "run00000_file0000_x.dat"), "wb").close()
+        os.symlink(outside, os.path.join(old, "link.dat"))
+        await self.client.close()
+        self.client = await self.start_server()
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.exists(outside))
+
+
+class SequenceTests(WebTestCase):
+    """Run sequences: the plan and its checks, a threshold scan, a failed run, Stop after this run, Stop, and a
+    server restart in the middle of one."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self._pause, sequence_module.PAUSE_S = sequence_module.PAUSE_S, 0.3
+
+    async def asyncTearDown(self):
+        sequence_module.PAUSE_S = self._pause
+        await super().asyncTearDown()
+
+    async def seq(self):
+        return (await (await self.client.get("/api/state")).json())["sequence"]
+
+    async def wait_seq(self, state, timeout_s):
+        async def there():
+            s = await self.seq()
+            return s is not None and s["state"] == state and not (await self.run_state())["active"]
+        await self.wait(there, timeout_s, f"the sequence {state}")
+        return await self.seq()
+
+    async def post(self, path, data):
+        r = await self.client.post(path, json=data, headers=CHANGE)
+        return r.status, await r.json()
+
+    async def test_plan(self):
+        await self.login("view1")
+        self.assertEqual((await self.post("/api/sequence/plan", {"kind": "repeat", "count": 2, "duration_s": 1}))[0], 403)
+        await self.login("oper1")
+        bad = [{}, {"kind": "repeat", "count": 2}, {"kind": "repeat", "count": 0, "duration_s": 1},
+               {"kind": "repeat", "count": 2, "duration_s": 70000}, {"kind": "repeat", "count": 2.5, "duration_s": 1},
+               {"kind": "repeat", "count": True, "duration_s": 1}, {"kind": "repeat", "count": [2], "duration_s": 1},
+               {"kind": "repeat", "count": 2, "duration_s": 1, "stop_on_failure": "no"},
+               {"kind": "scan", "target": "dc_offset", "values": "1", "duration_s": 1},
+               {"kind": "scan", "target": "threshold", "values": "100, x", "duration_s": 1},
+               {"kind": "scan", "target": "threshold", "values": [100.5], "duration_s": 1},
+               {"kind": "scan", "target": "threshold", "values": ",,", "duration_s": 1},
+               {"kind": "scan", "target": "threshold", "values": "100", "board": 999, "duration_s": 1},
+               {"kind": "scan", "target": "threshold", "values": "70000", "duration_s": 1},       # out of range
+               {"kind": "scan", "target": "pulse_pre", "values": "2, 50", "duration_s": 1},       # 2 is too small
+               {"kind": "scan", "target": "pulse_pre", "values": list(range(5, 205)), "runs_per_value": 6,
+                "duration_s": 1}]                                                                # 1200 runs
+        for spec in bad:
+            status, body = await self.post("/api/sequence/plan", spec)
+            self.assertEqual(status, 400, (spec, body))
+            self.assertTrue(body["error"])
+        status, body = await self.post("/api/sequence/plan", {"kind": "scan", "target": "threshold", "values": "100; 200",
+                                                              "runs_per_value": 2, "duration_s": 3})
+        self.assertEqual(status, 200, body)
+        self.assertEqual((body["count"], body["total_s"]), (4, 12))
+        self.assertEqual(body["runs"][:2], ["threshold = 100 on every board (1 of 2)",
+                                            "threshold = 100 on every board (2 of 2)"])
+        self.assertEqual(body["steps"][3], {"target": "threshold", "value": 200, "board": None, "r": 2, "per": 2})
+        status, body = await self.post("/api/sequence/plan", {"kind": "repeat", "count": "3", "duration_s": "2"})
+        self.assertEqual((status, body["runs"]), (200, ["repeat 1 of 3", "repeat 2 of 3", "repeat 3 of 3"]))
+        self.assertIsNone(await self.seq())                         # a plan starts nothing
+        self.assertFalse((await self.run_state())["active"])
+
+    async def test_threshold_scan(self):
+        """Every run is a run of a copy of the configuration with the step's change; the notes and run.json say
+        which step it was; no other run starts meanwhile; the configuration being edited stays as it was."""
+        st = self.station
+        board = st.cfg.boards[-1]
+        board.channelenable = 0x0F                                  # 4 channels read out, 4 not
+        await self.login("oper1")
+        self.assertEqual((await self.client.put("/api/note", json={"note": NOTE}, headers=CHANGE)).status, 200)
+        before = [list(b.thresholds) for b in st.cfg.boards]
+        status, body = await self.post("/api/sequence/start", {"kind": "scan", "target": "threshold", "values": "120, 250",
+                                                               "board": board.brdID, "duration_s": 1})
+        self.assertEqual(status, 200, body)
+        self.assertEqual((await self.client.post("/api/run/start", headers=CHANGE)).status, 409)   # the sequence runs
+        status, _ = await self.post("/api/sequence/start", {"kind": "repeat", "count": 2, "duration_s": 1})
+        self.assertEqual(status, 409)                                                               # one at a time
+        seq = await self.wait_seq("finished", 90)
+        self.assertEqual([r["phase"] for r in seq["runs"]], ["finished", "finished"])
+        self.assertEqual([b.thresholds for b in st.cfg.boards], before)       # the configuration being edited
+        for k, (run, value) in enumerate(zip(seq["runs"], (120, 250))):
+            cfg, _ = load_config(os.path.join(run["run_dir"], "testdaq.conf"))
+            b = cfg.board_by_id(board.brdID)
+            self.assertEqual(b.thresholds, [value] * 4 + before[-1][4:])        # only the read-out channels
+            self.assertEqual([x.thresholds for x in cfg.boards[:-1]], before[:-1])  # only that board
+            self.assertEqual(cfg.global_config.daqruntime, 1)
+            note = read_note(os.path.join(run["run_dir"], "testdaq.conf"))
+            self.assertEqual(note, f"{NOTE}\nsequence {seq['id']}: run {k + 1} of 2 · threshold = {value} on brdID {board.brdID}")
+            with open(os.path.join(run["run_dir"], "run.json")) as f:
+                summary = json.load(f)
+            self.assertEqual(summary["sequence"], {"id": seq["id"], "run": k + 1, "of": 2,
+                                                   "step": f"threshold = {value} on brdID {board.brdID}"})
+            self.assertEqual(summary["note"], note)
+        self.assertEqual(st.run_note, NOTE)                         # the note of the next runs: without the line
+        self.assertEqual((await self.client.post("/api/run/start", headers=CHANGE)).status, 200)    # free again
+
+    async def test_failed_run(self):
+        await self.login("admin1")
+        r = await self.client.put("/api/settings", json={"changes": {"simulator_options": "--fail link:1"}}, headers=CHANGE)
+        self.assertEqual(r.status, 200)
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 3, "duration_s": 1})
+        self.assertEqual(status, 200, body)
+        seq = await self.wait_seq("stopped: run 1 failed", 60)
+        self.assertEqual([r["phase"] for r in seq["runs"]], ["failed"])
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 2, "duration_s": 1,
+                                                               "stop_on_failure": False})
+        self.assertEqual(status, 200, body)
+        seq = await self.wait_seq("finished", 60)                   # it goes on: both runs were tried
+        self.assertEqual([r["phase"] for r in seq["runs"]], ["failed", "failed"])
+
+    async def test_stop(self):
+        """Stop after this run lets the run finish and starts no further one; Stop ends both."""
+        await self.login("oper1")
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 3, "duration_s": 3})
+        self.assertEqual(status, 200, body)
+        first = body["sequence"]["runs"][0]["run_dir"]
+        status, body = await self.post("/api/sequence/stop", {"now": False})
+        self.assertEqual((status, body["sequence"]["state"]), (200, "stopped by oper1"))
+        self.assertTrue((await self.run_state())["active"])         # the run goes on
+        await self.wait_seq("stopped by oper1", 40)
+        with open(os.path.join(first, "run.json")) as f:
+            summary = json.load(f)
+        self.assertEqual((summary["phase"], summary["stop_requested"]), ("finished", False))
+        await asyncio.sleep(1)
+        self.assertFalse((await self.run_state())["active"])        # and no second run started
+        self.assertEqual(len((await self.seq())["runs"]), 1)
+        self.assertEqual((await self.post("/api/sequence/stop", {}))[0], 409)          # none is going now
+
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 3, "duration_s": 30})
+        self.assertEqual(status, 200, body)
+
+        async def running():
+            return (await self.run_state()).get("phase") == "running"
+        await self.wait(running, 30, "the first run")
+        self.assertEqual((await self.client.post("/api/run/stop", headers=CHANGE)).status, 200)
+        seq = await self.wait_seq("stopped by oper1", 30)
+        self.assertEqual(len(seq["runs"]), 1)
+        last = (await self.run_state())["last"]
+        self.assertEqual((last["phase"], last["stop_requested"]), ("finished", True))
+
+    async def test_restart(self):
+        """After a server restart the sequence is interrupted (not resumed); its run goes on and keeps its entry."""
+        await self.login("oper1")
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 2, "duration_s": 5})
+        self.assertEqual(status, 200, body)
+        run_dir = body["sequence"]["runs"][0]["run_dir"]
+
+        async def running():
+            return (await self.run_state()).get("phase") == "running"
+        await self.wait(running, 30, "the first run")
+        await self.client.close()
+        self.client = await self.start_server()
+        await self.login("oper1")
+        self.assertEqual((await self.seq())["state"], "interrupted: the server restarted")
+        self.assertTrue((await self.run_state())["active"])
+
+        async def ended():
+            return not (await self.run_state())["active"]
+        await self.wait(ended, 40, "the end of the run")
+        await asyncio.sleep(1)
+        self.assertFalse((await self.run_state())["active"])        # no second run
+        with open(os.path.join(run_dir, "run.json")) as f:
+            summary = json.load(f)
+        self.assertEqual((summary["phase"], summary["sequence"]["run"], summary["sequence"]["of"]), ("finished", 1, 2))
+        self.assertTrue(read_note(os.path.join(run_dir, "testdaq.conf")).endswith("run 1 of 2 · repeat 1 of 2"))
+
+
+@unittest.skipUnless(os.path.exists(RUN00001) and os.access(RAW2ROOT, os.X_OK), "needs run00001 and raw2root_new")
+class ToolTests(WebTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.dat = os.path.join(self.root, "data", "run00001.dat")
+        shutil.copy(RUN00001, self.dat)
+        scripts = os.path.join(self.root, "scripts")
+        os.makedirs(scripts)
+        with open(os.path.join(scripts, "analyze_baseline.py"), "w") as f:      # a quick stand-in
+            f.write("import os, sys\nout = sys.argv[sys.argv.index('--out') + 1]\nos.makedirs(out, exist_ok=True)\n"
+                    "open(os.path.join(out, 'summary.png'), 'wb').write(b'\\x89PNG\\r\\n')\nprint('done', sys.argv[1])\n")
+        self.station.settings.scripts_dir, self.station.settings.analysis_python = scripts, sys.executable
+
+    async def test_guest_tools(self):
+        """A guest converts a .dat file, runs an analysis, and sees only its own outputs."""
+        c = self.client
+        r = await c.post("/api/root/convert", json={"path": self.dat}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        root = self.dat[:-4] + ".root"
+
+        async def converted():
+            return os.path.exists(root) and not self.station.converter.busy()
+        await self.wait(converted, 90, "the conversion")
+        self.assertEqual(self.station.converter.history[-1]["status"], "ok")
+        r = await c.post("/api/root/convert", json={"path": self.dat}, headers=CHANGE)
+        self.assertEqual(r.status, 409)                                    # never over an existing ROOT file
+        r = await c.post("/api/root/convert", json={"path": RUN00001}, headers=CHANGE)
+        self.assertEqual(r.status, 403)                                    # not in a data folder of this server
+
+        r = await c.post("/api/tools/run", json={"kind": "baseline", "path": root}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        job_id = (await r.json())["id"]
+
+        async def done():
+            job = await (await c.get("/api/tools/job", params={"id": str(job_id)})).json()
+            return job["status"] in ("done", "failed")
+        await self.wait(done, 30, "the analysis job")
+        job = await (await c.get("/api/tools/job", params={"id": str(job_id)})).json()
+        self.assertEqual(job["status"], "done", job["output"])
+        outputs = await (await c.get("/api/tools/outputs")).json()
+        paths = [f["path"] for f in outputs["files"]]
+        self.assertEqual(paths[0], "run00001_baseline/summary.png")       # the newest first
+        self.assertIn("convert/raw2root.log", paths)                      # and the log of the conversion
+        self.assertTrue(outputs["folder"].endswith("/users/guest"))
+        r = await c.get("/api/tools/output", params={"path": "run00001_baseline/summary.png"})
+        self.assertEqual((r.status, r.headers["Content-Type"]), (200, "image/png"))
+        r = await c.get("/api/tools/output", params={"path": "../../runs"})
+        self.assertEqual(r.status, 403)
+        await self.login("view1")                                          # another user: other outputs
+        self.assertEqual((await (await c.get("/api/tools/outputs")).json())["files"], [])
+
+
+class CommandLineTests(unittest.TestCase):
+    def test_user_commands(self):
+        state = os.path.join(TMP, "web", "cli_state")
+        shutil.rmtree(state, ignore_errors=True)
+        env = dict(os.environ, XDG_STATE_HOME=state, PYTHONPATH=str(PROJECT / "src"))
+
+        def cli(*args, password=None):
+            return subprocess.run([sys.executable, "-m", "xiaolab_daq_gui.web", "user", *args], env=env,
+                                  input=password, capture_output=True, text=True)
+        self.assertEqual(cli("add", "boss", "--role", "admin", "--password-stdin", password="boss-pass\n").returncode, 0)
+        self.assertEqual(cli("add", "boss", "--password-stdin", password="boss-pass\n").returncode, 1)   # exists
+        self.assertEqual(cli("role", "boss", "viewer").returncode, 1)          # the last admin
+        listing = cli("list").stdout
+        self.assertRegex(listing, r"boss\s+admin")
+
+
+class NoteTests(WebTestCase):
+    async def test_note(self):
+        """Operators write the note; Save puts it into the configuration file, and opening the file brings it back."""
+        await self.login("view1")
+        self.assertEqual((await self.client.put("/api/note", json={"note": "x"}, headers=CHANGE)).status, 403)
+        await self.logout()
+        await self.login("oper1")
+        r = await self.client.put("/api/note", json={"note": NOTE}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        c = await r.json()
+        self.assertEqual((c["note"], c["dirty"]), (NOTE, True))
+        saved = os.path.join(self.root, "saved.conf")
+        r = await self.client.post("/api/config/save", json={"path": saved}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertEqual(read_note(saved), NOTE)
+        await self.client.put("/api/note", json={"note": "something else"}, headers=CHANGE)
+        r = await self.client.post("/api/config/reload", headers=CHANGE)
+        self.assertEqual((await r.json())["note"], NOTE)
+        self.assertEqual((await self.client.put("/api/note", json={"note": 5}, headers=CHANGE)).status, 400)
+
+
+def write_dat(path, recs, nsamps=4):
+    """A .dat file of records (chid, ttt, tbusy), each nsamps samples of 8192."""
+    with open(path, "wb") as f:
+        for chid, ttt, tbusy in recs:
+            f.write(HEADER.pack((0xB1 << 24) | (24 + 2 * nsamps), chid, ttt, tbusy) + np.full(nsamps, 8192, "<u2").tobytes())
+
+
+class ConfigEditTests(WebTestCase):
+    """Safe configuration edits: an edit names the version it started from; one made on an older version (someone
+    else's edit, a server restart, a note) is refused with the configuration as it is now (409), so that the page can
+    put its changes onto it. Values must be whole numbers (true or 3.7 were taken as 1 and 3)."""
+
+    async def put(self, path, data):
+        r = await self.client.put(path, json=data, headers=CHANGE)
+        return r.status, await r.json()
+
+    async def test_versions_and_values(self):
+        await self.login("oper1")
+        c = await (await self.client.get("/api/config")).json()
+        mine = json.loads(json.dumps(c["config"]))
+        mine["global"]["pulse_post"] = 321
+        status, a = await self.put("/api/config", {"config": mine, "base": c["version"]})
+        self.assertEqual(status, 200, a)
+        self.assertEqual(a["config"]["global"]["pulse_post"], 321)
+        stale = json.loads(json.dumps(c["config"]))
+        stale["boards"][0]["thresholds"][3] = 77
+        status, b = await self.put("/api/config", {"config": stale, "base": c["version"]})     # started before that edit
+        self.assertEqual(status, 409)
+        self.assertTrue(b["conflict"])
+        self.assertEqual(b["current"]["version"], a["version"])
+        self.assertEqual(b["current"]["config"]["global"]["pulse_post"], 321)                # nothing overwritten
+        self.assertEqual(self.station.cfg.global_config.pulse_post, 321)
+        status, b = await self.put("/api/note", {"note": "x", "base": c["version"]})
+        self.assertEqual(status, 409)
+        status, n = await self.put("/api/note", {"note": "x", "base": a["version"]})
+        self.assertEqual((status, n["note"]), (200, "x"))
+        status, _ = await self.put("/api/config", {"config": mine, "base": a["version"]})     # the note made a version
+        self.assertEqual(status, 409)
+        for bad in ("7", True, 1.5, [1]):
+            status, _ = await self.put("/api/config", {"config": mine, "base": bad})
+            self.assertEqual(status, 400, bad)
+        status, _ = await self.put("/api/config", {"config": stale})          # without base: taken as it comes
+        self.assertEqual(status, 200)
+        self.assertEqual(self.station.cfg.boards[0].thresholds[3], 77)
+        for where, value in ((("global", "pulse_pre"), 3.7), (("global", "pulse_pre"), True), (("global", "pulse_pre"), None),
+                             (("global", "rawdataFileDir"), 5), (("global", "trigmode"), "x")):
+            bad = json.loads(json.dumps(mine))
+            bad[where[0]][where[1]] = value
+            status, body = await self.put("/api/config", {"config": bad})
+            self.assertEqual(status, 400, (where, value, body))
+        for bad in ({"global": {}, "boards": [{"brdID": 1, "IP": "1.19"}] * 17}, {"global": [], "boards": []},
+                    {"global": {}, "boards": [{"brdID": 1, "IP": "1.19", "thresholds": [1.5]}]}, "x", None):
+            status, body = await self.put("/api/config", {"config": bad})
+            self.assertEqual(status, 400, (bad, body))
+        self.assertEqual(self.station.cfg.boards[0].thresholds[3], 77)        # none of them changed anything
+
+
+class FileCacheTests(unittest.TestCase):
+    """The open data files of the page are closed only when no request uses them: Close file, a file that changed
+    and the cache of 4 files all wait for the requests that are reading it (they used to close it under them)."""
+
+    def test_users_keep_a_file_open(self):
+        root = os.path.join(TMP, "web", "filecache")
+        shutil.rmtree(root, ignore_errors=True)
+        os.makedirs(root)
+        paths = [os.path.join(root, f"run0000{k}.dat") for k in range(2)]
+        for p in paths:
+            write_dat(p, [(10010, 100, 0)])
+        closed = []
+        real_close = files_module.OpenFile.close
+        files_module.OpenFile.close = lambda f: closed.append(f.path)
+        try:
+            df = DataFiles(lambda: [("data", root)], cache_size=1)
+            with df.using(paths[0]) as f0:
+                self.assertEqual(df.close_paths([paths[0], "/nowhere.dat", 3]), 1)    # Close file during a request
+                self.assertEqual(closed, [])
+            self.assertEqual(closed, [paths[0]])                                    # when the request is done
+            with df.using(paths[0]) as f0:
+                with df.using(paths[1]):                                            # the cache of 1 lets paths[0] go
+                    self.assertEqual(closed, [paths[0]])
+                self.assertIs(f0.retired, True)
+            self.assertEqual(closed, [paths[0], paths[0]])
+            self.assertEqual(df.close_paths([paths[1]]), 1)
+            self.assertEqual(closed[-1], paths[1])
+            self.assertEqual(df.close_paths([paths[1]]), 0)                         # closed already
+        finally:
+            files_module.OpenFile.close = real_close
+
+
+class FileViewTests(WebTestCase):
+    async def test_channels_and_close(self):
+        """The plots ask only for the channels shown (channels=), and Close file lets the server close the file."""
+        dat = os.path.join(self.root, "data", "run00098.dat")
+        write_dat(dat, [(10010 + c, 5000, 0) for c in range(8)] + [(10010 + c, 9000, 0) for c in (0, 3)])
+        q = {"path": dat, "board": "1", "trigger": "0", "bins": "100"}
+        d = await (await self.client.get("/api/files/waveforms", params=q)).json()
+        self.assertEqual([ch["ch"] for ch in d["channels"]], list(range(8)))             # all, when not said
+        d = await (await self.client.get("/api/files/waveforms", params={**q, "channels": "3,0,3"})).json()
+        self.assertEqual([(ch["ch"], ch["chid"], ch["present"]) for ch in d["channels"]], [(3, 10013, True), (0, 10010, True)])
+        d = await (await self.client.get("/api/files/waveforms", params={**q, "channels": ""})).json()
+        self.assertEqual(d["channels"], [])
+        r = await self.client.get("/api/files/waveforms", params={**q, "channels": "8"})
+        self.assertEqual(r.status, 400)
+        live = await (await self.client.get("/api/live/waveforms", params={"board": "1", "bins": "100", "channels": "2"})).json()
+        self.assertEqual([ch["ch"] for ch in live["channels"]], [2])
+        r = await self.client.post("/api/files/close", json={"paths": [dat]}, headers=CHANGE)
+        self.assertEqual((r.status, (await r.json())["closed"]), (200, 1))
+        r = await self.client.post("/api/files/close", json={"paths": [dat]}, headers=CHANGE)
+        self.assertEqual((await r.json())["closed"], 0)
+        for bad in ({"paths": "x"}, {"paths": [1]}, {"paths": ["a"] * 65}, {}):
+            r = await self.client.post("/api/files/close", json=bad, headers=CHANGE)
+            self.assertEqual(r.status, 400, bad)
+        d = await (await self.client.get("/api/files/waveforms", params=q)).json()   # opened again when asked again
+        self.assertEqual(len(d["channels"]), 8)
+
+    async def test_combined(self):
+        """The combined view: channels of several boards in one plot, record k of the first channel and of the others
+        the record nearest in time within the matching window; time 0 at each trigger or placed by the timestamps."""
+        dat = os.path.join(self.root, "data", "run00096.dat")
+        write_dat(dat, [(10010, 1000, 0), (10021, 1002, 0), (10032, 2000, 0), (10010, 3000, 0), (10021, 2999, 0)], nsamps=40)
+        q = {"path": dat, "traces": "1:0,2:1,3:2", "bins": "100", "y": "raw"}
+        d = await (await self.client.get("/api/files/combined", params=q)).json()
+        self.assertEqual((d["events"], d["event"], d["window_ns"]), (2, 0, 1000))
+        got = [(x["board"], x["ch"], x["present"], x["dt_ns"], x["why"]) for x in d["traces"]]
+        self.assertEqual(got, [(1, 0, True, 0.0, ""), (2, 1, True, 4.0, ""), (3, 2, False, None, "nothing within the matching window")])
+        self.assertEqual(d["traces"][1]["x0_ns"], d["traces"][0]["x0_ns"])          # time 0: each one's trigger
+        d = await (await self.client.get("/api/files/combined", params={**q, "align": "timestamp", "window": "3000", "event": "1"})).json()
+        t = d["traces"]
+        self.assertEqual([x["present"] for x in t], [True, True, True])            # 2000 is 1000 ticks = 2 µs from 3000
+        self.assertEqual((t[1]["dt_ns"], t[1]["x0_ns"] - t[0]["x0_ns"]), (-2.0, -2.0))   # placed by its timestamp
+        self.assertEqual(d["spread_ns"], 2000.0)
+        mv = (await (await self.client.get("/api/files/combined", params={**q, "y": "mv"})).json())["traces"][0]
+        self.assertEqual(set(mv["y"]), {0.0})                                         # the samples are all 8192: 0 mV
+        live = await (await self.client.get("/api/live/combined", params={"traces": "1:0,2:1"})).json()
+        self.assertEqual([x["why"] for x in live["traces"]], ["no waveform of the first channel yet"] * 2)
+        for bad in ({"traces": "1-0"}, {"traces": "1:9"}, {"traces": ",".join(f"{b}:{c}" for b in range(1, 4) for c in range(8))},
+                    {"y": "volts"}, {"align": "x"}, {"window": "1"}, {"t0": "nan"}):
+            r = await self.client.get("/api/files/combined", params={**q, **bad})
+            self.assertEqual(r.status, 400, bad)
+
+    async def test_full_samples_and_edges(self):
+        """The scope tools: full=1 sends every sample (not the thinned curve), and a range measured gives the samples
+        at both of its edges."""
+        dat = os.path.join(self.root, "data", "run00097.dat")
+        with open(dat, "wb") as f:
+            y = (8192 + np.arange(3000) % 7).astype("<u2")                     # 3000 samples: thinned for 100 bins
+            f.write(HEADER.pack((0xB1 << 24) | (24 + 2 * len(y)), 10010, 100, 0) + y.tobytes())
+        q = {"path": dat, "board": "1", "trigger": "0", "bins": "100", "channels": "0", "m0": "10", "m1": "20"}
+        thin = (await (await self.client.get("/api/files/waveforms", params=q)).json())["channels"][0]
+        self.assertEqual(thin["data"]["mode"], "envelope")
+        self.assertEqual((thin["measure"]["first"], thin["measure"]["last"]), (8192 + 10 % 7, 8192 + 19 % 7))
+        full = (await (await self.client.get("/api/files/waveforms", params={**q, "full": "1"})).json())["channels"][0]
+        self.assertEqual((full["data"]["mode"], full["data"]["x0"], len(full["data"]["y"]), full["data"]["cut"]), ("raw", 0, 3000, False))
+        self.assertEqual(full["data"]["y"][:8], [8192, 8193, 8194, 8195, 8196, 8197, 8198, 8192])
+        self.assertEqual((await self.client.get("/api/files/waveforms", params={**q, "full": "2"})).status, 400)
+
+
+def write_records(path, recs):
+    """A .dat file of records (chid, ttt, samples)."""
+    with open(path, "wb") as f:
+        for chid, ttt, samples in recs:
+            samples = np.asarray(samples, "<u2")
+            f.write(HEADER.pack((0xB1 << 24) | (24 + 2 * len(samples)), chid, ttt, 7) + samples.tobytes())
+
+
+def quiet_main(argv):
+    """The builder's command line, without its printing."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        return eventbuild.main(argv)
+
+
+class EventBuildTests(unittest.TestCase):
+    """Every card per trigger (core/eventbuild.py): the grouping, and NAME_events.root read back."""
+
+    def test_group(self):
+        chid = np.array([10010, 10021, 10032, 10010, 10021, 10010, 10043])
+        ttt = np.array([100, 102, 600, 103, 2000, 2001, 9000], np.uint64)
+        order, starts = eventbuild.group(ttt, chid, 500)
+        ends = np.append(starts[1:], len(order))
+        got = [[(int(chid[i]), int(ttt[i])) for i in order[a:b]] for a, b in zip(starts, ends)]
+        self.assertEqual(got, [[(10010, 100), (10021, 102)],          # 10010 again: the next event begins
+                               [(10010, 103), (10032, 600)],          # 497 ticks: still in the window
+                               [(10021, 2000), (10010, 2001)], [(10043, 9000)]])
+        order, starts = eventbuild.group(ttt, chid, 500, per_card=True)
+        self.assertEqual(len(starts), 7)                              # four cards: never two in one event
+        self.assertEqual(sorted(order.tolist()), list(range(7)))      # every waveform once
+        self.assertEqual(len(eventbuild.group(ttt[:0], chid[:0], 500)[1]), 0)
+        self.assertFalse(eventbuild.cards_apart(3, 8))
+        self.assertTrue(eventbuild.cards_apart(0, 2))
+        self.assertFalse(eventbuild.cards_apart(0, 1))
+        self.assertFalse(eventbuild.cards_apart(None, 8))
+
+    def test_build(self):
+        import uproot
+        root = os.path.join(TMP, "eventbuild")
+        shutil.rmtree(root, ignore_errors=True)
+        os.makedirs(root)
+        dat = os.path.join(root, "run00090_file0000.dat")
+        rng = np.random.default_rng(5)
+        wave = {}
+        recs = []
+        for k, t0 in enumerate((10_000, 20_000, 30_000)):            # 3 triggers on 2 cards of 2 channels
+            for chid, off in ((10010, 0), (10011, 0), (10020, 2), (10021, 3)):
+                n = 40 if chid != 10021 else 60
+                w = rng.integers(8000, 8300, n)
+                wave[(k, chid)] = w
+                recs.append((chid, t0 + off, w))
+        recs.append((10020, 50_000, np.arange(30)))                    # a lone waveform: an event of its own
+        recs[2], recs[5] = recs[5], recs[2]                           # not in time order in the file
+        write_records(dat, recs)
+        self.assertEqual(quiet_main([dat]), 0)                    # NAME_events.root next to it
+        out = eventbuild.events_name(dat)
+        self.assertTrue(out.endswith("run00090_file0000_events.root"))
+        with uproot.open(out) as f:
+            t = f["events"]
+            self.assertEqual(t.num_entries, 4)
+            a = t.arrays(library="np")
+            settings = json.loads(str(f["settings"]))
+        self.assertEqual(a["n_channels"].tolist(), [4, 4, 4, 1])
+        self.assertEqual(a["n_cards"].tolist(), [2, 2, 2, 1])
+        self.assertEqual(a["ttt"].tolist(), [10_000, 20_000, 30_000, 50_000])
+        self.assertEqual(a["time_ns"].tolist(), [20_000, 40_000, 60_000, 100_000])
+        self.assertEqual(a["ch10021_dt_ns"].tolist(), [6, 6, 6, 0])
+        self.assertEqual(a["ch10020_found"].tolist(), [True] * 4)
+        self.assertEqual(a["ch10011_found"].tolist(), [True, True, True, False])
+        self.assertEqual(a["ch10021_nsamps"].tolist(), [60, 60, 60, 0])
+        for k in range(3):
+            for chid in (10010, 10011, 10020, 10021):
+                self.assertEqual(a[f"ch{chid}_chdata"][k].tolist(), wave[(k, chid)].tolist())
+            self.assertAlmostEqual(float(a["ch10010_baseline"][k]), float(wave[(k, 10010)][:20].mean()), places=3)
+        self.assertEqual(a["ch10020_chdata"][3].tolist(), list(range(30)))
+        self.assertEqual(len(a["ch10010_chdata"][3]), 0)
+        self.assertEqual((settings["events"], settings["waveforms"], settings["cards"], settings["window_ns"],
+                          settings["events_with_every_channel"]), (4, 13, "together", 1000.0, 3))
+        # start mode 0 (software start) with two cards: their tags do not compare, each card has its own events
+        cfg = default_config()
+        cfg.global_config.ctrlmode = 0
+        save_config(cfg, os.path.join(root, "run00090_file0000.conf"))
+        os.remove(out)
+        self.assertEqual(quiet_main([dat, out, "--window", "100"]), 0)
+        with uproot.open(out) as f:
+            self.assertEqual(f["events"]["n_cards"].array(library="np").tolist(), [1] * 7)
+            self.assertEqual(json.loads(str(f["settings"]))["cards"], "apart")
+        os.remove(out)
+        self.assertEqual(quiet_main([dat, out, "--across-cards"]), 0)     # unless asked
+        with uproot.open(out) as f:
+            self.assertEqual(f["events"].num_entries, 4)
+        with open(dat, "r+b") as f:                                     # a damaged file
+            f.seek(0)
+            f.write(b"\0" * 4)
+        self.assertEqual(quiet_main([dat, out]), 2)
+
+
+class EventWebTests(WebTestCase):
+    """Events after a run (the setting build_events), on request (Tools, Data file), and as a text file."""
+    settings_extra = {"build_events": True, "event_window_ns": 1000}
+
+    async def test_events(self):
+        self.station.cfg.global_config.daqruntime = 2
+        await self.login("oper1")
+        r = await self.client.post("/api/run/start", headers=CHANGE)
+        run_dir = (await r.json())["run_dir"]
+
+        async def built():
+            h = self.station.converter.history
+            return not self.station.runs.active and any(x["kind"] == "build" for x in h) and not self.station.converter.busy()
+        await self.wait(built, 90, "the events of the run")
+        result = [x for x in self.station.converter.history if x["kind"] == "build"][-1]
+        self.assertEqual(result["status"], "ok", result)
+        with open(os.path.join(run_dir, "run.json")) as f:
+            summary = json.load(f)
+        dat = summary["data_files"][0]
+        self.assertEqual(result["root"], dat[:-4] + "_events.root")
+        self.assertEqual(summary["event_files"][os.path.basename(dat)]["status"], "ok")
+        self.assertEqual(result["waveforms_dat"], len(index_file(dat)))
+        self.assertTrue(result["events"] > 0)
+        # asked for on the Tools page: refused over an existing file, queued for a file of the data folder
+        r = await self.client.post("/api/root/build", json={"path": dat}, headers=CHANGE)
+        self.assertEqual(r.status, 409)                                 # it has its events already: not again
+        self.assertIn("exists already", (await r.json())["error"])
+        mine = os.path.join(self.root, "data", "run00091.dat")
+        shutil.copy(dat, mine)
+        shutil.copy(dat[:-4] + ".conf", mine[:-4] + ".conf")       # its configuration goes with it
+        for bad in ({"path": mine, "window_ns": 1}, {"path": mine, "window_ns": "x"}, {"path": mine, "window_ns": True}):
+            r = await self.client.post("/api/root/build", json=bad, headers=CHANGE)
+            self.assertEqual(r.status, 400, bad)
+        r = await self.client.post("/api/root/build", json={"path": mine, "window_ns": 200}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        out = (await r.json())["out"]
+
+        async def done():
+            return os.path.exists(out) and not self.station.converter.busy()
+        await self.wait(done, 60, "the requested events")
+        r = await self.client.post("/api/root/build", json={"path": mine}, headers=CHANGE)
+        self.assertEqual(r.status, 409)                                 # never over an existing file
+        # the same events as text: asked first, then sent
+        await self.logout()                                             # guests may save them too
+        q = {"path": mine, "first": "0", "count": "3", "window": "200"}
+        r = await self.client.get("/api/files/events_text", params={**q, "check": "1"})
+        self.assertEqual(r.status, 200, await r.text())
+        info = await r.json()
+        n = min(3, info["total"])                   # software trigger (the lab's mode): one event per trigger round
+        self.assertEqual((info["events"], info["name"]), (n, f"run00091_events0-{n - 1}.txt"))
+        r = await self.client.get("/api/files/events_text", params=q)
+        self.assertEqual(r.status, 200)
+        self.assertIn(info["name"], r.headers["Content-Disposition"])
+        text = await r.text()
+        self.assertIn("software trigger", text.split("\n")[1])     # the window was made wider, and it says so
+        blocks = text.split("Event number: ")[1:]
+        self.assertEqual([int(b.split("\n", 1)[0]) for b in blocks], list(range(n)))
+        import uproot
+        with uproot.open(out) as f:
+            a = f["events"].arrays(["n_channels", "ch10010_nsamps", "ch10010_chdata"], entry_start=0, entry_stop=n,
+                                   library="np")
+        for b, n, cnt, data in zip(blocks, a["n_channels"], a["ch10010_nsamps"], a["ch10010_chdata"]):
+            head = dict(line.split(": ", 1) for line in b.split("\n")[1:5])
+            chans = head["Channels"].split()
+            self.assertEqual(len(chans), n)                             # the same events as the ROOT file
+            rows = [line.split("\t") for line in b.split("\n")[5:] if line]
+            self.assertEqual(len(rows), max(int(x) for x in head["Samples"].split()))
+            if cnt:
+                col = chans.index("10010")
+                self.assertEqual([int(r[col]) for r in rows[:cnt]], data.tolist())
+        for bad in ({**q, "first": "100000000"}, {**q, "count": "0"}, {**q, "window": "1"}, {**q, "count": "100001"}):
+            r = await self.client.get("/api/files/events_text", params={**bad, "check": "1"})
+            self.assertEqual(r.status, 400, (bad, await r.text()))
+        r = await self.client.get("/api/files/events_text", params={**q, "count": "100000", "check": "1"})
+        self.assertEqual((r.status, (await r.json())["events"]), (200, info["total"]))         # to the last event
+        old, files_module.EXPORT_MAX_SAMPLES = files_module.EXPORT_MAX_SAMPLES, 100
+        try:
+            r = await self.client.get("/api/files/events_text", params=q)
+            self.assertEqual(r.status, 400)
+            self.assertIn("too many", (await r.json())["error"])
+        finally:
+            files_module.EXPORT_MAX_SAMPLES = old
+
+
+class TimestampTests(WebTestCase):
+    async def test_timestamps(self):
+        """The Timestamps tool: a file's waveforms in time order (not in file order), each with the interval to
+        the previous waveform of its channel; pages, a card or channel only, and the page of a time."""
+        dat = os.path.join(self.root, "data", "run00099.dat")
+        recs = [(10021, 1000 * k + 500, 3 * k) for k in range(1, 6)]               # card 2 first in the file
+        recs += [(10010, 1000 * k, 7 * k) for k in range(1, 21)] + [(10013, 3000, 1)]
+        with open(dat, "wb") as f:
+            for chid, ttt, tbusy in recs:
+                f.write(HEADER.pack((0xB1 << 24) | (24 + 2 * 4), chid, ttt, tbusy) + np.full(4, 8192, "<u2").tobytes())
+        q = {"path": dat, "size": "10"}
+        r = await self.client.get("/api/files/timestamps", params=q)                # a guest may look
+        self.assertEqual(r.status, 200, await r.text())
+        d = await r.json()
+        self.assertEqual((d["waveforms"], d["rows_total"], d["pages"], d["boards"], d["first"], d["last"]),
+                         (26, 26, 3, [1, 2], 1000, 20000))
+        self.assertEqual([row[3] for row in d["rows"]], [1000, 1500, 2000, 2500, 3000, 3000, 3500, 4000, 4500, 5000])
+        self.assertEqual(d["rows"][0], [1, 1, 0, 1000, -1, 4, 7])                  # number, card, channel, ttt, dt, ...
+        self.assertEqual(d["rows"][4], [5, 1, 0, 3000, 1000, 4, 21])
+        self.assertEqual(d["rows"][5], [6, 1, 3, 3000, -1, 4, 1])                  # the same time: by chid
+        d = await (await self.client.get("/api/files/timestamps", params={**q, "page": "1"})).json()
+        self.assertEqual((d["page"], d["rows"][0][0], d["rows"][-1][0]), (1, 11, 20))
+        d = await (await self.client.get("/api/files/timestamps", params={**q, "board": "2"})).json()
+        self.assertEqual((d["rows_total"], d["first"], d["last"]), (5, 1500, 5500))
+        self.assertEqual([(row[1], row[4]) for row in d["rows"]], [(2, -1)] + [(2, 1000)] * 4)
+        d = await (await self.client.get("/api/files/timestamps", params={**q, "channel": "3"})).json()
+        self.assertEqual([row[2] for row in d["rows"]], [3])
+        d = await (await self.client.get("/api/files/timestamps", params={**q, "at": str(9000 * 2e-9)})).json()
+        self.assertEqual((d["mark"], d["page"]), (14, 1))                            # 14 waveforms before 9000
+        for bad in ({"path": RUN00001}, {**q, "at": "-1"}, {**q, "size": "5"}, {**q, "board": "x"}):
+            r = await self.client.get("/api/files/timestamps", params=bad)
+            self.assertIn(r.status, (400, 403), bad)
+
+
+class BrowseTests(WebTestCase):
+    async def test_browse(self):
+        """Operators may look into any folder the server can read (to choose a configuration, a program or a
+        folder); viewers may not. A file's path gives its folder with that file named; dot-files only on request."""
+        folder = os.path.join(self.root, "elsewhere")
+        os.makedirs(os.path.join(folder, "sub"))
+        for name in ("b.conf", "A.conf", ".hidden.conf", "run.sh"):
+            with open(os.path.join(folder, name), "w") as f:
+                f.write("x")
+        os.chmod(os.path.join(folder, "run.sh"), 0o755)
+        q = {"dir": folder}
+        self.assertEqual((await self.client.get("/api/browse", params=q)).status, 401)     # a guest
+        await self.login("view1")
+        self.assertEqual((await self.client.get("/api/browse", params=q)).status, 403)     # a viewer
+        await self.login("oper1")
+        r = await self.client.get("/api/browse", params=q)
+        self.assertEqual(r.status, 200, await r.text())
+        d = await r.json()
+        self.assertEqual(d["folder"], folder)
+        self.assertEqual(d["parent"], self.root)
+        self.assertEqual([e["name"] for e in d["entries"]], ["sub", "A.conf", "b.conf", "run.sh"])   # folders first
+        self.assertEqual({e["name"]: e.get("exec") for e in d["entries"]}["run.sh"], True)
+        self.assertIn({"label": "configuration", "path": self.root}, d["places"])
+        self.assertEqual(d["places"][-1], {"label": "computer", "path": "/"})
+        d = await (await self.client.get("/api/browse", params={**q, "hidden": "1"})).json()
+        self.assertIn(".hidden.conf", [e["name"] for e in d["entries"]])
+        d = await (await self.client.get("/api/browse", params={"dir": os.path.join(folder, "b.conf")})).json()
+        self.assertEqual((d["folder"], d["file"]), (folder, "b.conf"))
+        d = await (await self.client.get("/api/browse")).json()                           # no dir: the configuration's
+        self.assertEqual(d["folder"], self.root)
+        r = await self.client.get("/api/browse", params={"dir": os.path.join(folder, "nothing")})
+        self.assertEqual(r.status, 404)
+        locked = os.path.join(folder, "locked")
+        os.makedirs(locked)
+        os.chmod(locked, 0)
+        try:
+            if not os.access(locked, os.R_OK):                                             # (not as root)
+                self.assertEqual((await self.client.get("/api/browse", params={"dir": locked})).status, 403)
+        finally:
+            os.chmod(locked, 0o755)
+
+
+class PageTests(WebTestCase):
+    async def test_page_files(self):
+        r = await self.client.get("/")
+        html = await r.text()
+        self.assertEqual(r.status, 200)
+        self.assertIn("XIAOLAB DAQ", html)
+        self.assertNotIn("{{version}}", html)
+        self.assertIn("default-src 'self'", r.headers["Content-Security-Policy"])
+        for src in re.findall(r'(?:src|href)="(/static/[^"?]+)', html):
+            self.assertEqual((await self.client.get(src)).status, 200, src)
+
+    def test_chinese_texts(self):
+        """Every text of the page that goes through t() or is marked T() in a table has a Chinese translation,
+        and so has every word the server sends for the page to show (modes, statuses, roles, ...)."""
+        js = "".join(open(p, encoding="utf-8").read() for p in glob.glob(str(STATIC / "js" / "**" / "*.js"),
+                                                                           recursive=True))
+        if not js:
+            self.skipTest("no page scripts yet")
+        with open(STATIC / "i18n" / "zh.json", encoding="utf-8") as f:
+            zh = json.load(f)
+        used = {text.replace("\\'", "'").replace('\\"', '"')
+                for _, text in re.findall(r"""\b[tT]\(\s*(["'])((?:\\.|(?!\1).)*)\1""", js)}
+        from xiaolab_daq_gui.core.daqconfig import CTRL_MODES, GLOBAL_SPECS, THRESHOLD_SPEC, TRIG_MODES
+        from xiaolab_daq_gui.web.accounts import ROLES
+        used |= set(TRIG_MODES.values()) | set(CTRL_MODES.values()) | {s.help for s in GLOBAL_SPECS.values()}
+        used |= {s.unit for s in GLOBAL_SPECS.values() if s.unit} | {THRESHOLD_SPEC.unit}           # the units
+        used |= {THRESHOLD_SPEC.help, "not documented", *ROLES, "raw data", "runs", "data",
+                 "home", "configuration", "testDAQ", "computer",                    # chooser places
+                 "the first channel has no waveform in this file", "no waveform of this channel in the file",
+                 "nothing within the matching window", "no waveform of the first channel yet", "no waveform yet",
+                 "not read out", "no waveform"}                                    # why a combined trace is missing
+        used |= {"ok", "failed", "mismatch", "unchecked", "unreadable", "cancelled", "exists", "damaged",   # conversions
+                 "queued", "running", "cancelling", "done"}                                      # jobs
+        missing = sorted(text for text in used if text not in zh)
+        self.assertEqual(missing, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

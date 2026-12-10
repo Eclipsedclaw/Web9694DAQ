@@ -1,0 +1,280 @@
+# Changelog
+
+Version numbers are vMAJOR.MINOR.PATCH, and every version is a git commit with that tag. PATCH goes up by 1
+with every change. MINOR (a bigger step) and MAJOR (major changes, releases) change only by hand, with
+`./version.sh minor` or `./version.sh major` (or by changing the number in `__init__.py`, then
+`./version.sh commit`). Write what changes under "Unreleased"; `./version.sh` moves it under the heading of
+the new version.
+
+## Unreleased
+
+## v1.0.30 (2026-12-10)
+
+- No personal names or paths in the code before the repository goes public: messages say "the server" (the ssh hint prints the real host name when it runs), examples use $YOUR_USER / $YOUR_SERVER
+- build.sh --workspace DIR: the folder with ad9694daqtrigchain and SJTU_TOFmeter for the default program paths, kept in the service as XIAOLAB_DAQ_WORKSPACE (default: the installed one, else the folder above this one when ad9694daqtrigchain is there); without it the defaults come from the folder above the program, no longer from a fixed personal path
+- Tests find the real data in XIAOLAB_DAQ_WORKSPACE (else the folder above), run00001 flat or in run folders (XIAOLAB_DAQ_TEST_RUN to name it)
+
+## v1.0.29 (2026-12-10)
+
+- README, INSTALL and CHANGELOG without personal details before the repository goes public: placeholders $YOUR_SERVER (the server name), $YOUR_USER (the service account), $YOUR_INSTALL_DIR, $YOUR_DATA_DIR and $YOUR_GROUP
+- Tests find run00001 in its run folder (run00001/dat/) and skip the real-run checks when it is missing
+
+## v1.0.28 (2026-11-26)
+
+- **A folder for every run** (new setting *a folder for every run*, on): a run's files go to `<raw data folder>/runNNNNN/`, its `.dat` and `.conf` files to `dat/`, the `.root` and `_events.root` files the converter makes to `root/` (the paddle analysis writes `runNNNNN/muon/`). The server gives the run its number: 1 + the highest one anywhere in the raw data folder (also in an older folder of flat files below it, such as `raw/`), so a number is never given twice (testDAQ's own choice, the newest .dat, gave a number again when a run's .dat had been deleted). testDAQ takes the number from the configuration (`runNumber = N;` in the run's own testdaq.conf, not a setting of the page; testDAQ build of 2026-11-26, which without it numbers runs as before). The Start question shows the run's folder. Start is refused when the raw data folder holds no run but the folder above it does: the numbers would start again at 0 (after moving the runs up, take the folder above as the raw data folder). Files, Tools and the run records find a `.root`'s `.conf` in `dat/`. Setting off: every run's files side by side in the raw data folder, as before. Older runs: `SJTU_TOFmeter/DAQ_YY/scripts/organize_runs.py` moves them into run folders (a dry run first; only after this version runs with the new raw data folder).
+
+## v1.0.27 (2026-11-16)
+
+- **Live view without the .dat file:** with *raw file* off (`writeRawFile = 0`) the Run page still shows the waveforms, the per-card counters and the Combined view live, and nothing is kept. Before, it showed nothing: testDAQ then throws the data away after counting them, and the live view reads them from that file. testDAQ is unchanged. The server gives it a private folder (`display_only/<run>` in its state folder) and deletes each 2 GiB file once read: at most two wait on the disk, the oldest is skipped if the live view falls further behind, and the folder goes when the run ends. The newest waveforms of each channel stay in memory for the Combined view of the ended run. Nothing is converted to ROOT or built into events, and no `NAME.conf` is written. `run.json` gets `"display_only": true` and no data files. The page says "shown live, not kept". A missing raw data folder is only a warning while writing is off. Start refuses such a run with less than 6.4 GB free in the state folder. The simulator can split its output like testDAQ (`--part-bytes N`).
+
+## v1.0.26 (2026-11-13)
+
+- The units next to the settings (×2 samples, ×16 ns, …) are translated on the Chinese page (found by the robot pass of the debug check, repeated on v1.0.25).
+
+## v1.0.25 (2026-11-13)
+
+- Debug check of 2026-11-13 (reports/xiaolab_debug_report.md): four system tests (a fuzzer over every route and role, whole-run scenarios with restarts and failures, a robot clicking every control in English and Chinese) and four independent code reviews; every confirmed finding fixed, each fix with a regression test (tests/test_fixes_web.py, tests/test_fixes_core.py) that fails on v1.0.24. The most important:
+  - **Security.** Save wrote any file the service account may write (users.json, data files, run records), and a setting with a line end could write a line of its own, such as an ssh key: Save now writes only NAME.conf files outside hidden folders of the home folder, the server's folders and run records, and strings are escaped; the programs and scripts the service account runs are the admins' settings only (an operator could run any program as the service account and make themselves admin); a raw data folder with blanks or shell characters is refused (testDAQ hands it to the shell); temporary files next to the data get names no one can guess and are never written through a link someone put there (the raw folder can be written by the whole group); the sign-in throttle holds against parallel guesses, keeps no junk names, and never locks a name out; a new password (also from the command line) ends the old sign-ins; pages whose rights change are disconnected; Python is started with -P; the server listens on loopback only; outputs cannot be reached through a linked user folder.
+  - **Runs.** A run.json that could not be written (a full disk) left the run "active" for ever: the run now always ends, the record is kept in the state folder; the live follower started a file again from byte 0 after a read error (every record twice) or grew without bound after a damaged record; counting the waveforms blocked the server (33 s for run 50: mean and σ were worked out for every waveform), now done in chunks and only for the newest waveform; a second Stop no longer sends a second SIGTERM; a Stop right at the start is passed on; a restart no longer crashes on odd run records, picks the newest run by its time, shows its testDAQ output again, and keeps the end time of a run that ended meanwhile; a sequence with a run that fails to start no longer stays "running".
+  - **Data.** One index of arrays for .dat and ROOT files (32 bytes a waveform instead of 280-680: a 2 GB file of short records needed several GB on the page and up to 9.5 GB in the event builder); the open files are bounded together and read once even when several requests come at once (6 requests on run 50 took 106 s); damaged .dat files are read up to the damage (raw2root_new's file is kept, "damaged") instead of being unreadable; trigger mode 2 no longer counts quiet channels as missing; the trigger count comes from the first card that records; a configure failure is shown on its own card; non-ASCII folder names are no longer garbled; values testDAQ would not read are refused; a relative raw data folder counts from the configuration's folder; in software-trigger mode the event window covers the cards' spread (10 ms); one card's text export counts that card's events.
+  - **Page.** The card table, Setup and the live board lists use the run's own cards (they used the configuration being edited, so states could land on the wrong card); the Overview takes its rows from the data; a silent connection is noticed (15 s) and a page that may no longer look in shows the sign-in; the FFT mean of records of different lengths has the right level; edits are sent when the tab closes, masks merge bit by bit, the note's unsent text is kept; Kill and the sequence line use the server's clock; slow answers no longer override later choices in the tools; dialogs keep the keyboard; Settings asks before dropping unsaved changes; and more (see the report).
+  - **Requests.** 23 odd requests that gave a 500 now give a clear 400; a paused text download no longer blocks every other export.
+
+## v1.0.24 (2026-11-12)
+
+- Short README + folder READMEs (as in Vx27webDAQ): the README is now what a lab user needs (install, open the page, a run in five steps, the pages, where things are, what to do when something goes wrong); the details moved to `INSTALL.md` (the build, the service, accounts, versions, safety, the folders), `src/xiaolab_daq_gui/web/README.md` (every control of every page, how a run works, the JSON interface, adding a tool), `src/xiaolab_daq_gui/core/README.md` (what the trigger settings do, the files of a run and their formats, every card per trigger) and `tests/README.md` (what the tests cover, what is verified and what is not).
+
+## v1.0.23 (2026-11-12)
+
+- Safe configuration edits (as in Vx27webDAQ): an edit names the version of the configuration it started from (`base` in `PUT /api/config` and `/api/note`); one made on an older version (someone else's edit, a note, a settings change, a server restart) is refused with the configuration as it is now (409), and the page puts its own changes onto that one, field by field (each threshold on its own; boards by place, or by brdID when they were added, removed or moved here) and sends them once more. Before, every edit sent the page's whole configuration, so two people editing at once undid each other's changes. An edit the server did not take is kept and marked *not sent to the server: why*, and sent again (with the next edit, or after 5 s when the server did not answer); a page that closes or loads again sends what waits (keepalive). **Open…** and **Reload from file** ask before they drop edits not yet sent (before, an edit made just before Reload could be sent after it, over the file just read), and **Save** sends what waits first and saves only when that worked. A newer configuration that comes while a field is being typed in is shown when the field is left. Every request now gives up after 30 s without an answer (3 minutes for data files), with *the server did not answer in time*. The server takes only whole numbers for the settings (true was taken as 1, 3.7 as 3) and at most 16 boards (more were dropped without a word). Checked in headless Chromium: another operator's edit during this page's, an edit while the server was down, and Reload with an edit waiting.
+
+## v1.0.22 (2026-11-12)
+
+- Every card per trigger (as in Vx27webDAQ, after WaveDump2's "multi-board single file"): `NAME_events.root` next to a `.dat` file holds one entry per trigger with the waveform of every channel of every card that has one (`core/eventbuild.py`, also `python -m xiaolab_daq_gui.core.eventbuild NAME.dat`). In time order an event begins at the first waveform in no event yet and takes the following ones within the window after it (1000 ns at first), until a channel comes again; so every waveform is in exactly one event, which the builder checks (exit code 1 when not). The cards' time tags are compared only in start mode 3; in another start mode with several cards each card has its own events. Tree `events`: `ttt`, `time_ns`, `n_channels`, `n_cards`, and per channel `ch<ID>_found`, `_ttt`, `_dt_ns`, `_tbusy`, `_baseline`, `_nsamps`, `_chdata[_nsamps]` (raw2root_new's names); a `settings` string with the window, the counts and the configuration. **Build events** on the Run page (and in Settings, with the *event window*) builds it after every run, after the ROOT conversion, in the same queue (one thread, lowest priority; run.json gets `event_files`); off at first. **Tools → Data file**: **Build events** for any `.dat` file (`POST /api/root/build`), and **Text file**: events as text, from event *k*, *n* events, one card or all, a column per channel (`GET /api/files/events_text`, checked first, sent while it is made, one export at a time, at most 20 million samples). Run 50 (1.67 million waveforms) builds in 20 s.
+
+## v1.0.21 (2026-11-12)
+
+- Run sequences (as in Vx27webDAQ, after WaveDump2's settings scripts): **Sequence…** on the Run page takes runs one after the other: *repeat* N runs, or *scan* the threshold of every read-out channel (of one board or of every board), pulse_pre, pulse_post, trig_pre or trig_post over a list of values (typed, or *from … to … in steps of …*), each value for R runs, each run of T s. Each run is an ordinary run of a copy of the configuration with the step's change (the configuration being edited is not changed); its note gets a line naming the sequence and the step, and its run.json a `"sequence"` entry. *Show the runs* lists every run, the time they take and the disk space; the line under the run bar shows the run going and the step (in English or Chinese), with **Stop after this run**; **Stop** ends the run and the sequence; Start is off meanwhile and the server refuses other runs. A failed run stops the sequence (unless asked not to); a testDAQ started by someone else is waited for (2 minutes). Kept in the state folder: after a server restart the sequence is *interrupted* (its run is followed to its end, no further run starts). `POST /api/sequence/plan`, `/start`, `/stop`. Fixed on the way: on the Setup tab, a change of the configuration or the settings did not update the Run page's summary line and card rows (since v1.0.17).
+
+## v1.0.20 (2026-11-12)
+
+- Combined view (as in Vx27webDAQ): the Plot tab's **View** is *Channels* (one board's channels, each in its own plot) or *Combined*: up to 16 channels of any boards in one plot, from one moment (`GET /api/files/combined`, `/api/live/combined`). The first channel chosen is the reference: from a file its record k (the Record stepper), live its newest record that the most other channels share; of every other channel the record nearest in time, within the matching window (±1 µs at first; otherwise its chip is faint and says why). **Time 0** at each trigger, or every channel placed by its trigger time tag against the reference (the boards' clocks start together), so a pulse split into the boards lines up: run 50's square wave shows the cards' ±5 ns offsets at a glance. Y axis: mV or ADC counts from each channel's baseline, or raw ADC; y range Auto, from–to or ± N; drag to zoom; point at the plot for every trace's value and sample number. The colors are the 8 categorical hues in their fixed order; traces 9 to 16 take the same hues dashed. Live, the server keeps the newest 512 record headers of each channel (not their samples) and reads the samples from the data file when asked.
+
+## v1.0.19 (2026-11-12)
+
+- Scope tools (as in Vx27webDAQ, after WaveDump2's plot panel): the Plot tab's **Plot** is Waveforms, **FFT** (each waveform's power spectrum, its mean taken off and a Hann window, in dB of full scale up to 250 MHz; the mean of the newest N records with Average) or **Histogram** (how often each ADC value came, over the records so far); **Average** shows each record or the mean of the newest 4, 16 or 64 (waveforms and FFT; Restart starts them again); **Y axis** in ADC counts or mV from each channel's baseline (about 0.11 mV a count, as testdaq.conf says). Each plot keeps its own means and histogram per channel, board and run (or file) and takes every record once. For these the server sends every sample (`full=1`, at most 65536 a channel) and the page works them out (`dsp.js`). **Pause** now keeps the newest record of each channel shown, every sample, so that zoom, the wheel and Measure work on that copy (before, a zoom while paused fetched a newer record). The Measure table gives the samples at both edges of the range and their difference (like two cursors).
+
+## v1.0.18 (2026-11-12)
+
+- Channels…, Close plot and Close file (as in Vx27webDAQ): the Plot tab's **Channels…** shows or hides each channel of the board (*All*, *Read out*, *None*; channels not read out are drawn faint), each board keeping its own choice in this browser; **×** on a plot closes it, and the server is asked only for the channels shown (`channels=` on `/api/files/waveforms` and `/api/live/waveforms`), nothing at all when no plot is open (the page says how to open them again). **Close file** beside Open file… lets go of the file: the plots show *No file is open* until Live or another file is chosen (also after a reload), and the server closes it (`POST /api/files/close`). An answer for another board, file, trigger or channel choice than the one now shown is dropped. Fixed on the way: the server's cache of 4 open files closed a file, when a fifth was opened or the file changed, even while another request was reading it; a file is now closed only when its last request is done.
+
+## v1.0.17 (2026-11-12)
+
+- Plots first, with tabs (as in Vx27webDAQ): the waveforms take the left of the Run page; the right column has the tabs **Plot** (every control of the plots: source, board, trigger, ADC range, lines, mouse), **Progress** (the tiles, the card table, the bandwidth plot and the ROOT conversion, as before) and **Setup**, above testDAQ's output; the tab is kept for this browser (Progress at first). **Setup** draws the cards from the configuration being edited: in chain order, the trigger master first, the TRIG2 → TRIG1 cable between them with what it carries in this setup (the start in start mode 3, the trigger in trigger modes 1 and 2), a pulser into the master for an external trigger, and per card its channels read out, its window, what it triggers on (its channels with their thresholds and pulse direction, TRIG1, or testDAQ's software trigger) and starts with, and the state, triggers, rate, short and missing waveforms of the run going or the last one. The cursor is one dashed line on all 8 plots at once, labelled with its sample and time; each plot's readout gives its value there.
+
+## v1.0.16 (2026-11-12)
+
+- Reload after an update: a page open while the server is updated (`sudo ./build.sh` restarts it) loads again by itself. Before, it came back with its old code (the "still v1.0.0" of 2026-11-06) and what was new was missing. The page compares its own version (of its HTML) with the server's at every connection; when they differ it first sends the edits the Configuration page still holds and then loads again, once per version, so that a cache in between cannot make it load again and again: the top bar then shows both versions (*v1.0.15 → v1.0.16*) and says to press Ctrl+Shift+R. The language switch and signing in or out send the held edits first too. Checked in headless Chromium against a demo server restarted as other versions.
+
+## v1.0.15 (2026-11-07)
+
+- Timestamps tool (Tools page): every waveform of a .dat or ROOT file in time order, from the trigger time tag (ttt) it carries: card, channel, ttt (the cards' clock in 2 ns ticks; the clocks start together) and its time in seconds, the interval to the previous waveform of the same channel, the record length and the channel's busy counter tbusy (4 ns ticks). One page at a time (50 to 500 rows; the server keeps the sorted list of the file), for one card and/or channel number if chosen; Go to time jumps to the page of the first waveform from then on and marks it. The line above the table gives the first and last trigger time and how far apart they are: run 39 shows 20 triggers per card 100 ms apart over 1.9 s (the 2 s run of a 1 s daqruntime), and run 42 at 10 kHz shows the pulses the cards missed (0.6–0.8 ms instead of 0.1 ms). For everyone, like the Overview (`GET /api/files/timestamps`, viewer role, data folders only).
+
+## v1.0.14 (2026-11-07)
+
+- Triggers tile of the master card: the Run page's Triggers tile says "of the master card" but showed the highest count of any card; in self-trigger mode the cards count their own triggers, and at the end of run 38 cards 7 and 8 had 3 while the master had 2 (testDAQ reads the cards one after another, so the last pulse reached only the cards read after it). It now shows the master card's count, as it says; the card table still has every card's.
+
+## v1.0.13 (2026-11-07)
+
+- Runs stop on time: testDAQ looked at the run time only when it printed its bandwidth, every 2 s, so a run lasted daqruntime rounded up to an even number of seconds: 1 s took 2 s and 5 s took 6 s, as the trigger times of runs 29–43 show (run 39: 20 triggers per card, 100 ms apart over 1.9 s, for a 1 s run at 10 Hz; with the pulse on 8 channels that is 160 waveforms). testDAQ (ad9694daqtrigchain/src/testDAQ.cpp, rebuilt in its build folder; the old program is kept as build/testDAQ.before_runtime_fix) now checks the time on every pass and prints a last `t N s … nEvtTot` line after its last read, so the Run page gets the real run time and the final waveform count (a run shorter than 2 s printed no such line before). The simulator does the same, a test checks it, and the explanation of the run time on the Configuration page and the README say so (a testDAQ built before 2026-11-07 still rounds up).
+
+## v1.0.12 (2026-11-07)
+
+- Explanations of the settings: the Configuration page says what every global setting does, from the comments of testdaq.conf, testDAQ.cpp and the board library: each number with its value in samples and time (pulse_pre 1000 = 2,000 samples = 4 µs before the trigger, trig_post in µs or ms, the run time in minutes), what the chosen trigger mode and start mode do (start mode 3 waits at most 10 s for the first trigger), which settings the mode leaves unused, where the raw files go (a new one every 2 GiB; without them no live waveforms), and the full waveform in time. The Boards card opens with **How the thresholds work** (closes, kept for each browser): a threshold counts from the channel's own baseline in the pulse's direction, not from an ADC level. Checked with the data: run 36 triggered at its baseline 8174 + 100, not at 8192 + 100; the baselines are 8173–8663; runs 27–33 with 8500–9000 recorded nothing. The Check warns once about all thresholds of 8192 or more (they can never be reached) in trigger modes 0 and 2, and refuses negative ones with the reason (testDAQ would send −100 as 65436). The Set all thresholds question and the comments in the written testdaq.conf say the same; the README has a section on it.
+
+## v1.0.11 (2026-11-07)
+
+- Room for the thresholds: on the Configuration page the 8 threshold boxes of a board overlapped (the page's general width of number boxes, 110 px, won over the table's own rule, so they ran into each other and the last one was cut off). Now each fills its own column with 8 px between them, without spinner arrows (the arrow keys still step the value), and the board cards are at least 590 px wide: 2 side by side from a 1280 px window, 3 at 1920 px; 5-digit values fit.
+
+## v1.0.10 (2026-11-07)
+
+- File chooser everywhere: **Open…** and **Save as…** of the Configuration page, its raw data folder (**Choose…**), and every file and folder of the Settings page (**Choose…**; the extra data folders get **Add folder…**) open a chooser on the server instead of a box to type a path into. It is for operators (`GET /api/browse`, operator role) and can look into any folder the service account can read: shortcuts to its home, the configuration's folder, testDAQ's folder, the data folders and the whole computer; folders first, a filter (.conf files, programs, .sh files, or all files) and hidden files on request; the path can still be typed or pasted (Enter goes there). Save as names a new file, or replaces an existing one after a second Save (the line under the path says so). The data-file chooser of the waveforms and the Tools stays as it was: everyone, the data folders only.
+
+## v1.0.9 (2026-11-07)
+
+- Time on the waveforms: the x axis of every waveform plot has a second label line, the time from the trigger (time 0 at sample 2 × pulse_pre of the settings the data were taken with, negative before it; 2 ns per sample), with the ticks where that time is round (2, 4, 10, 20, 50 ns … steps; µs once the times reach 1 µs). Data without their settings count the time from the first sample, and the line under the toolbar says which. The value under the pointer gives sample, time and ADC (a narrow plot leaves out the words), and the Measure range and its peak position give their times too. The mouse wheel over a plot zooms the time axis of all 8 plots around the pointer (about 1.25 times a notch, down to 10 samples; zooming out to the whole record ends the zoom), in Zoom and in Measure mode; the samples in full detail follow once the wheel rests for 0.15 s.
+
+## v1.0.8 (2026-11-06)
+
+- Note and settings kept with the data: a Note panel on the Configuration page (operators write, everyone
+  reads) says what the runs are about. It belongs to the configuration: Save writes it into the file as `#`
+  comment lines, and opening or reloading a file brings it back. The Start question shows it for a last edit,
+  and the Run page shows the note of the run going, or the one the next run gets. Every run keeps it in its
+  run folder (testdaq.conf, run.json). Next to each data file NAME.dat goes NAME.conf: the run's exact
+  configuration (readable by testDAQ -c; libconfig skips the comments, checked with libconfig++ also for
+  Chinese text) with the note and the run's facts on top. It is written when testDAQ opens the file, again
+  when the note changes during the run, and at the end. A data file opened on the page shows its note, and a
+  file copied with its NAME.conf to another folder is still compared with those settings.
+
+## v1.0.7 (2026-11-06)
+
+- Click a card to see its waveforms: a click (or Enter) on a card's row in the Run page's Progress table shows
+  that card's 8 waveforms, and the row of the card shown is marked. In a narrow window, where the parts are
+  stacked, the page scrolls up to the waveforms.
+- Tests: the Kill test waits until its stand-in for testDAQ has started, instead of 1 s (it failed once on a
+  busy computer).
+
+## v1.0.6 (2026-11-06)
+
+- Set all thresholds: a button on the Configuration page's Boards card sets one threshold for all 8 channels of
+  every board (the dialog starts from the value most channels have, and refuses values outside 0–65535). Each
+  board's own button is now called "Apply to this board".
+
+## v1.0.5 (2026-11-06)
+
+- Tools in sections: the Tools page is a list of tools, each a section with a title bar that opens and closes
+  it (kept for each browser; Open all, Close all): Overview of all channels (the Overview page, which leaves
+  the menu: an old #overview link opens it here), Data file (convert, analyze baseline, plot waveforms),
+  ROOT conversions, Jobs and Your outputs. A closed section's title bar shows what is going on (jobs running
+  and waiting, a conversion's percent). Queuing a job opens Jobs with that job chosen; a conversion opens ROOT
+  conversions. Each tool is a module of its own in `web/static/js/tools/`, listed in order in `index.js`; the
+  README says how to add one. The menu is now Run, Configuration, Tools, Settings (and Users for admins).
+
+## v1.0.4 (2026-11-06)
+
+- Trigger lines and measuring: **Lines** draws dashed lines (each one may be on or off, kept for each user) at
+  the trigger time, sample 2 × pulse_pre, and at each channel's threshold: its baseline (the mean of the
+  first 20 samples) − the threshold for negative pulses and + for positive ones (pulsePolarity), in ADC
+  counts, and grey "not used" in trigger modes 1 and 3. They come from the settings the data were taken with
+  (the run's testdaq.conf); a file without a run record has none. In Auto range the threshold stays in
+  sight. **Mouse: Zoom | Measure**: in Measure mode a drag marks the same range on all 8 plots (a light band),
+  and a table under the plots, behind a divider, gives per channel min, max, mean, σ, the peak against the
+  baseline and where it is, and the area against the baseline in ADC·ns (2 ns per sample). The server
+  computes these from all the samples (`m0`, `m1` in /api/files/waveforms and /api/live/waveforms), and they
+  follow every new waveform. The waveform controls are in two rows: what to show, then how.
+- Simulator: `--pulse AMP` puts pulses of up to AMP ADC counts at the trigger into half of the waveforms.
+
+## v1.0.3 (2026-11-06)
+
+- Card counters in Progress: one row per card with its state, triggers (the distinct trigger time tags of its
+  channels, in every trigger mode), trigger rate in Hz over the newest 10 s, short and missing waveforms
+  and busy rises (tbusy going up); short counts in orange, missing in red when they are not 0. A dot before
+  the card's address shows the link check (grey not checked, green replies, red no reply; details in its
+  tooltip), M marks the trigger master, and *quiet N s* a running card whose last trigger is more than 5 s
+  (or 3 of its trigger intervals) old. New tiles: Triggers and Trigger rate of the master card. The server
+  sends these counters with the live stats (`boards`, and `totals.trigger_rate`).
+
+## v1.0.2 (2026-11-06)
+
+- Waveforms on the front page: the Run page shows the 8 waveforms of one board, live or from a file, with all
+  the controls of the old Waveforms page, in its big left part. Beside them are the progress of the run and
+  testDAQ's output. The Waveforms page and its menu entry are gone (an old #waveforms link opens the Run
+  page). The run's buttons, phase and progress bar are one bar on top. The cards are a table in the Progress
+  box (number, address, link, state, and an error message under its card). The dividers between the
+  waveforms and the right column, and between Progress and testDAQ's output, can be dragged (kept for each
+  browser); in a window narrower than 900 pixels the parts stack. Plots: 4 a row from 760 pixels (2 from
+  380, else 1), and at least 190 pixels high.
+
+## v1.0.1 (2026-11-06)
+
+- Short check uses the run's record length: a file opened on Waveforms or Overview was compared with the
+  server's configuration of the moment (after a restart, the default testdaq.conf with 32042 samples), so
+  every record of a run with another length, e.g. 4194 samples with pulse_post=2000, was "short". Now the
+  server finds the run that wrote the file: its run.json in the save folder lists the data files (NAME.root
+  belongs to NAME.dat; runs of the desktop window count too) and its testdaq.conf holds the exact settings.
+  A file that no run record lists is compared with the server's configuration if that gives the file's most
+  common record length, and otherwise with that length. The line under the page title says which, and
+  warns when most records of a file are shorter than its run's configuration says.
+
+## v1.0.0 (2026-11-06)
+
+- Web app: the first release (major version, set by hand). The Qt desktop window gives way to the web page
+  of v0.0.6; the desktop window stays in git (v0.0.5 and earlier) and in /opt/XIAOLAB_DAQ_GUI until it is
+  removed. Gone with it: PySide6, pyqtgraph and colorama, and the libxcb-cursor that setup.sh fetched.
+- `build.sh` builds the web app into /opt/XIAOLAB_DAQ_WEB, adds the command `xiaolab-daq-web` (run_web.sh), and
+  installs the systemd service `xiaolab-daq-web`: it runs the server as the account given with
+  `--service-user` (kept for later builds), on localhost port 8765 (`--port`), restarts it when it crashes and
+  at boot, and stops only the server, never a run that is going (KillMode=process). `--admin NAME` makes the
+  first admin account; `--no-service` and `--unit-dir` leave systemd alone.
+- The server never runs as root. Analysis jobs load ROOT's thisroot.sh (a server setting), which a service
+  needs for PyROOT.
+- `./version.sh commit`: commits and tags the version number as it is, after it was changed by hand.
+- README for the web app: opening the page through ssh -L, the roles, the pages, where files go, installing
+  and updating, safety.
+
+## v0.0.6 (2026-11-06)
+
+- Web version: one shared server on $YOUR_SERVER (`python -m xiaolab_daq_gui.web serve`, port 8765 on $YOUR_SERVER's
+  localhost only), opened in a browser through ssh -L port forwarding. Pages: Run, Configuration,
+  Waveforms, Overview, Tools, Settings and Users; light and dark themes, English and 中文; everything live
+  through one WebSocket per page. The waveforms come thinned by the server (the lowest and highest sample
+  of each bin, so spikes stay), and a zoom fetches the samples of its window in full detail.
+- Accounts with passwords (scrypt hashes) and three roles. Viewers watch and use the data tools (open data
+  files, convert to ROOT, the analysis scripts, the link check); operators also control the DAQ (start, stop,
+  kill, the configuration, the server settings); admins also manage the accounts and whether people who are
+  not signed in may look in, as viewers (guests). Sign-in cookies are HttpOnly and SameSite=Strict, changes
+  must come from the page itself, the server answers only to local addresses, 5 wrong passwords pause a
+  name for 30 s, and an activity log says who did what. Command line: `xiaolab-daq-web user
+  add|password|role|remove|list`.
+- testDAQ runs apart from the server (web/wrapper.py, in a session of its own): a run goes on when the server
+  stops or restarts, and the next server follows it again; after a restart the page shows the last run.
+- Analysis jobs run one at a time, with ROOT's thisroot.sh (a service has no ROOT environment of its own);
+  each user's outputs go to `<save folder>/users/<name>/`, where the Tools page shows the plots.
+- New packages: aiohttp 3.14.5 with aiohappyeyeballs, aiosignal, attrs, frozenlist, multidict, propcache,
+  typing-extensions, yarl and idna (pypi.org); uPlot 1.6.32 (MIT, from the npm registry, hash checked) in
+  `web/static/vendor/uplot`. The desktop window is still here in this version.
+
+## v0.0.5 (2026-11-06)
+
+- Tests clear their old runs: the runs of the save folder test are removed when the tests start again, so
+  `.test_tmp` no longer grows with every test run (the default save folder only inside the test home of
+  run_tests.sh).
+
+## v0.0.4 (2026-11-06)
+
+- ADC range on the Waveforms page: Auto (fits each waveform), Full scale (0–16383, the 14 bits of the
+  AD9694), Custom (from–to, in ADC counts), or Baseline ± N (each channel's baseline, the mean of its first
+  20 samples as in raw2root_new, ± N counts; it follows every new waveform). One choice for all plots, kept
+  for each user.
+- A plot zoomed with the mouse keeps its zoom when new waveforms come; "Reset zoom" (was "Fit all") brings
+  every plot back to the chosen ADC range.
+
+## v0.0.3 (2026-11-06)
+
+- ROOT is the default format: after every run, each of its .dat files is converted to NAME.root next to it
+  (raw2root_new, lowest priority, one thread), checked against the .dat file (the same waveforms per
+  channel), and only then given its name, so a NAME.root is always complete. The .dat file stays. The Run
+  page shows the progress and the result, with "Stop converting"; "Convert to ROOT after the run" turns it
+  off (kept for each user). run.json lists the result of every file (root_files); raw2root.log and
+  NAME.info.txt in the run folder keep what raw2root_new printed and wrote. It converts about 6 MB/s: a 2 GB
+  file takes about 5.5 minutes.
+- The Waveforms and Overview pages open ROOT files (the first choice of "Open file…") as well as .dat files.
+- New packages, to read ROOT files without ROOT: uproot 5.7.7 with awkward, awkward-cpp, cramjam, xxhash,
+  fsspec, packaging, importlib-metadata and zipp (pinned in requirements.lock, from pypi.org).
+- `python -m xiaolab_daq_gui.core.rootfile RUN.dat RUN.root` checks a ROOT file against its .dat file.
+
+## v0.0.2 (2026-11-06)
+
+- Resizable pages: dividers to drag between the sections of the Run page (cards | progress and testDAQ
+  output), the Configuration page (settings | check) and the Tools page (forms | output); the board cards,
+  the waveform plots and the board editors use fewer columns when the window is narrow (8, 4, 2 or 1 per
+  row); a section scrolls when it gets smaller than its contents. The window can now be made as small as
+  about 430 x 550 pixels (it needed about 1500 x 980 before).
+- Double-click a waveform plot to see that channel alone in the whole page; again, or "Show all
+  channels", for all of them.
+- The window size and the dividers are kept for each user (gui.ini); Settings > Reset layout restores the
+  defaults. Long paths in labels wrap instead of holding the window wide.
+
+## v0.0.1 (2026-11-06)
+
+- Version control: a git repository with one commit and tag per version, `./version.sh` to show the version
+  and to step it (patch, minor, major), and this changelog.
+- The version is shown in the window title, the header, `xiaolab-daq-gui --version`, and every run's
+  `run.json` (`gui_version`).
+- `build.sh` writes the version and the git commit into BUILD_INFO (and says when the folder has changes
+  that are not committed), copies CHANGELOG.md into the build, says when the command `xiaolab-daq-gui`
+  moves from one build to another, and has `--no-link` to make a build without moving the command.
+
+## v0.0.0 (2026-11-06)
+
+- Starting point: the GUI as it was built into /opt/XIAOLAB_DAQ_GUI on 2026-11-06 (it was numbered 0.2.0 before).

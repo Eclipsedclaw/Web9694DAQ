@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xiaolab-daq-gui"
+dynamic = ["version"]           # from src/xiaolab_daq_gui/__init__.py (see version.sh)
+description = "XIAOLAB DAQ: a web page for the 8-card AD9694 (DAQ_YY) readout: configures and runs testDAQ, live waveforms, ROOT, accounts"
+readme = "README.md"
+requires-python = ">=3.11"
+# the tested versions are pinned in requirements.lock (setup.sh and build.sh use that file)
+dependencies = ["numpy>=1.24", "uproot>=5.4", "aiohttp>=3.9"]
+
+[project.scripts]
+xiaolab-daq-web = "xiaolab_daq_gui.web.cli:main"
+xiaolab-fake-testdaq = "xiaolab_daq_gui.testing.fake_testdaq:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "xiaolab_daq_gui.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

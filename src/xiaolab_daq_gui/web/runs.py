@@ -1,0 +1,877 @@
+"""The run: testDAQ (or the simulator), started by an operator and followed by everyone on the page.
+
+testDAQ runs apart from the server (web/wrapper.py, in a session of its own) and prints into the run's
+testdaq.log; the server follows that log the way `tail -f` does, and the .dat file the way the live view
+always did. So a run goes on when the server stops or restarts: a new server finds it through
+current_run.json and the wrapper's pid and exit files, reads the log and the data again from the start,
+and carries on.
+
+Every run gets its own folder in the save folder: testdaq.conf (the exact configuration, with the note),
+testdaq.log (everything testDAQ printed), testdaq.pid / testdaq.exit (the wrapper's), and at the end run.json.
+Next to every data file NAME.dat goes NAME.conf: the same configuration with the note and what is known of the
+run, so that the settings stay with the data wherever they are copied (it is written when testDAQ opens the
+file, again when the note changes, and at the end of the run).
+
+A run without the .dat file (writeRawFile = 0) is shown live all the same: testDAQ writes its parts into a folder
+of the server's own (state folder/display_only/RUN), the live view reads them, each part is deleted once read (at
+most DISPLAY_PARTS wait on the disk) and the folder when the run ends. Nothing of the data is kept.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import bisect
+import codecs
+import contextlib
+import json
+import math
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from collections import deque
+from dataclasses import asdict, dataclass, field, replace
+
+from xiaolab_daq_gui import __version__
+from xiaolab_daq_gui.core.daqconfig import (CHANNELS, SHELL_UNSAFE, ConfigError, DaqConfig, Problem, check_config,
+                                             load_config, new_run_folder, next_run_number, raw_folder, save_config)
+from xiaolab_daq_gui.core.livestats import LiveStats
+from xiaolab_daq_gui.core.rawstream import RawFollower, StreamError, read_samples
+from xiaolab_daq_gui.core.system import disk_free, running_programs
+from xiaolab_daq_gui.core.testdaq_output import OutputParser, is_error_line
+from xiaolab_daq_gui.web.files import TTT_NS, channel_view, combined_view, reference_lines, side_conf, stats_view
+from xiaolab_daq_gui.web.settings import PROJECT, write_atomic
+
+KILL_AFTER_S = 15           # Kill is offered when testDAQ has not ended this long after Stop
+LOG_LINES = 20000           # the newest lines of testDAQ's output that a page gets when it opens
+UNKNOWN_EXIT = -1000        # the wrapper ended without writing testDAQ's exit code
+
+
+class RunError(RuntimeError):
+    """A run cannot be started, stopped or killed now (the message says why)."""
+
+
+class TestdaqBusy(RunError):
+    """A testDAQ that this server did not start is running (a run sequence waits for it to end)."""
+
+
+@dataclass
+class Active:
+    run_dir: str
+    cfg: DaqConfig
+    command: list[str]
+    started: float
+    started_by: str
+    simulator: bool
+    wrapper_pid: int
+    parser: OutputParser
+    stats: LiveStats
+    proc: subprocess.Popen | None = None        # None after a server restart: the run is not our child
+    log_file: object = None
+    decoder: object = field(default_factory=lambda: codecs.getincrementaldecoder("utf-8")("replace"))
+    partial: str = ""
+    followers: list = field(default_factory=list)
+    latest: dict = field(default_factory=dict)  # chid -> (record with samples, trigger number)
+    recent: dict = field(default_factory=dict)  # chid -> deque of (data file, record header): the combined view
+    bandwidth: list = field(default_factory=list)       # [run time s, MB/s]
+    stop_sent_at: float | None = None
+    stopped_by: str = ""
+    killed_by: str = ""
+    reattached: bool = False
+    last_poll: float = 0.0
+    problems: list = field(default_factory=list)
+    note: str = ""                                      # the note of this run (it may be edited while it goes)
+    side_confs: list = field(default_factory=list)      # the data files that have their NAME.conf
+    note_suffix: str = ""                               # a run of a sequence: the line after the note
+    extra: dict = field(default_factory=dict)           # a run of a sequence: {"sequence": ...} for run.json
+    display_dir: str = ""                               # a run without the .dat file: where testDAQ's parts go
+    display_gone: list = field(default_factory=list)    # its parts deleted so far
+    display_cleaned: int = 0                            # how many of them the combined view has forgotten
+
+    def path(self, name: str) -> str:
+        return os.path.join(self.run_dir, name)
+
+
+def pid_runs(pid: int | None, marker: str = "") -> bool:
+    """True if process pid exists and its command line contains marker (a pid can be reused)."""
+    if not pid:
+        return False
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            cmdline = f.read().replace(b"\0", b" ").decode(errors="replace")
+    except OSError:
+        return False
+    return marker in cmdline
+
+
+RECENT_PER_CHANNEL = 512      # record headers kept per channel for the combined view
+RUN_FOLDER = re.compile(r"^\d{8}_\d{6}")      # a run folder's name: the date and time of its start
+CHUNK = 5000                  # records counted between two looks at the server's other work (L3)
+DISPLAY_FOLDER = "display_only"     # in the state folder: the parts of the runs without the .dat file
+PART_BYTES = 2 << 30          # testDAQ's RAWFILESIZELIMIT: a new part after 2 GiB
+DISPLAY_PARTS = 2             # such parts on the disk at most: the one testDAQ writes and the one being read
+KEEP_SAMPLES = 4_000_000      # samples kept in memory when such a run ends, for the combined view of its end
+
+
+def _near(times: list[int], ttt: int, window: int) -> int | None:
+    """Index of the time in the sorted list nearest to ttt, if not more than window away."""
+    if not times:
+        return None
+    j = bisect.bisect_left(times, ttt)
+    best = None
+    for k in (j - 1, j):
+        if 0 <= k < len(times) and abs(times[k] - ttt) <= window and (best is None or abs(times[k] - ttt) < abs(times[best] - ttt)):
+            best = k
+    return best
+
+
+def cards_of(cfg: DaqConfig) -> list[dict]:
+    """The cards of a run's configuration, for the page (P1, P3: it took them from the configuration being edited,
+    which may differ from the run's: other cards, another order)."""
+    return [{"index": i, "brdID": b.brdID, "IP": b.IP, "channelenable": b.channelenable,
+             "pulsePolarity": b.pulsePolarity, "thresholds": list(b.thresholds)} for i, b in enumerate(cfg.boards)]
+
+
+def _nan_none(x):
+    return None if x is None or (isinstance(x, float) and math.isnan(x)) else x
+
+
+def run_note(note: str, suffix: str) -> str:
+    """The note of a run: the note, and for a run of a sequence the sequence's line after it."""
+    if not suffix:
+        return note
+    return f"{note.rstrip()}\n{suffix}" if note.strip() else suffix
+
+
+def remove_folder(path: str) -> str:
+    """Deletes a folder of files: each file (a link itself, never what it points to), then the folder. Returns why
+    it could not, else ""."""
+    try:
+        with os.scandir(path) as entries:
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(entry.path)
+        os.rmdir(path)
+    except FileNotFoundError:
+        return ""
+    except OSError as err:
+        return f"could not delete {path}: {err.strerror or err}"
+    return ""
+
+
+class RunManager:
+    def __init__(self, station):
+        self.station = station
+        self.active: Active | None = None
+        self.last: dict | None = None               # the snapshot of the run that ended last
+        self.last_latest: dict = {}                 # and its newest waveforms
+        self.last_recent: dict = {}                 # and its newest record headers (the combined view)
+        self.last_cfg: DaqConfig | None = None
+        self.lines: deque = deque(maxlen=LOG_LINES)  # [number, text, error]
+        self.line_no = 0
+        self.live_seq = 0                           # goes up with every new waveform
+        self.stats_seq = 0
+        self._sent_stats_seq = -1
+        self._last_publish = 0.0
+        self._last_stats: dict | None = None
+
+    # ---- before a run ----
+    def preview(self, cfg: DaqConfig | None = None, simulator: bool | None = None) -> dict:
+        """What the Start question shows, and why a start would be refused (cfg, simulator: a run of a sequence's)."""
+        st = self.station
+        s = st.settings
+        cfg = cfg or st.cfg
+        sim = s.use_simulator if simulator is None else simulator
+        problems = check_config(cfg, check_paths=not sim, base=st.cfg_base())
+        g = cfg.global_config
+        raw = raw_folder(g.rawdataFileDir, st.cfg_base())
+        if s.run_folders and g.writeRawFile and not sim and os.path.isdir(raw) and next_run_number(raw) == 0 \
+                and next_run_number(os.path.dirname(raw)) > 0:   # e.g. still raw/ after its runs were moved up
+            problems.append(Problem("error", "global.rawdataFileDir", f"{raw} holds no run, but the folder above it "
+                                    f"does: the run numbers would start again at 0; take {os.path.dirname(raw)} as the "
+                                    "raw data folder"))
+        free = disk_free(raw) if g.writeRawFile and not sim and os.path.isdir(raw) else None
+        need = cfg.bytes_per_trigger() * 1.3 * g.daqruntime if g.trigmode == 3 else None
+        if not g.writeRawFile and not sim:      # shown only: testDAQ's parts go to the state folder, two at most
+            room, want = disk_free(str(st.state_dir)), min(need or math.inf, (DISPLAY_PARTS + 1) * PART_BYTES)
+            if room is not None and room < want:
+                problems.append(Problem("error", "global.writeRawFile", f"the live view needs up to {want / 1e6:,.0f} MB "
+                                        f"for testDAQ's parts in {st.state_dir}, and {room / 1e6:,.0f} MB are free"))
+            if SHELL_UNSAFE.search(str(st.state_dir)):
+                problems.append(Problem("error", "global.writeRawFile", f"the server's state folder {st.state_dir} has a "
+                                        "character the shell would read: a run without the .dat file cannot be shown"))
+        seq = getattr(st, "sequence", None)
+        return {"errors": [asdict(p) for p in problems if p.level == "error"],
+                "warnings": [asdict(p) for p in problems if p.level == "warning"],
+                "others": [] if sim else [{"pid": p, "command": c} for p, c in running_programs(("testDAQ",))],
+                "busy": self.active is not None, "simulator": sim, "runtime": g.daqruntime,
+                "boards": len(cfg.boards), "runs_folder": s.runs_folder(),
+                "raw_folder": None if sim or not g.writeRawFile else (
+                    os.path.join(raw, f"run{next_run_number(raw):05d}", "dat") if s.run_folders and os.path.isdir(raw)
+                    else raw), "display_only": not g.writeRawFile,
+                "free_bytes": free, "need_bytes": need, "converting": st.converter.left(),
+                "sequence": bool(seq and seq.running())}
+
+    def start(self, user: str, note: str | None = None, cfg: DaqConfig | None = None, note_suffix: str = "",
+              extra: dict | None = None, simulator: bool | None = None, simulator_options: str | None = None,
+              from_sequence: bool = False) -> str:
+        """Start a run; note: the note for it (and for the next runs), as edited in the Start question.
+        A run sequence passes its run's configuration, the line for the note, its entry for run.json and the
+        simulator setting the sequence started with."""
+        st, s = self.station, self.station.settings
+        p = self.preview(cfg, simulator)
+        if p["sequence"] and not from_sequence:
+            raise RunError("a run sequence is going: stop it first (Stop, or Stop after this run)")
+        if p["busy"]:
+            raise RunError("a run is going already")
+        if p["errors"]:
+            raise RunError("the configuration has errors: " + "; ".join(f"{e['where']}: {e['message']}"
+                                                                         for e in p["errors"]))
+        if p["others"]:
+            raise TestdaqBusy("testDAQ is running already (pid " + ", ".join(str(o["pid"]) for o in p["others"]) + ")")
+        sim = p["simulator"]
+        options = s.simulator_options if simulator_options is None else simulator_options
+        if not sim and not os.access(s.testdaq, os.X_OK):
+            raise RunError(f"testDAQ not found or not executable: {s.testdaq}")
+        if note is not None:
+            st.set_note(note, user)
+        cfg = (cfg or st.cfg).copy()
+        note_text = run_note(st.run_note, note_suffix)
+        base = os.path.join(s.runs_folder(), time.strftime("%Y%m%d_%H%M%S") + ("_simulator" if sim else ""))
+        run_dir, n = base, 1
+        while os.path.exists(run_dir):
+            run_dir, n = f"{base}_{n}", n + 1
+        os.makedirs(run_dir)
+        display_dir, run_number = "", None
+        if not cfg.global_config.writeRawFile:  # shown only: the parts go to a folder of the server's, deleted once read
+            display_dir = os.path.join(st.state_dir, DISPLAY_FOLDER, os.path.basename(run_dir))
+            os.makedirs(display_dir, mode=0o700, exist_ok=True)
+            cfg.global_config.rawdataFileDir, cfg.global_config.writeRawFile = display_dir, 1
+        elif sim:                   # fake data stay in the run folder, never in a real raw data folder
+            cfg.global_config.rawdataFileDir, cfg.global_config.writeRawFile = os.path.join(run_dir, "raw"), 1
+            os.makedirs(cfg.global_config.rawdataFileDir)
+        else:                       # testDAQ runs in the run folder: it gets the folder as the page shows it (C9)
+            cfg.global_config.rawdataFileDir = raw_folder(cfg.global_config.rawdataFileDir, st.cfg_base())
+            if s.run_folders:       # a folder of its own: <raw data folder>/runNNNNN/dat, testDAQ told the number
+                run_number, cfg.global_config.rawdataFileDir = new_run_folder(cfg.global_config.rawdataFileDir)
+        conf = os.path.join(run_dir, "testdaq.conf")
+        header = [f"run folder {run_dir}", f"started by {user} at {time.strftime('%Y-%m-%d %H:%M:%S')}"]
+        if display_dir:
+            header.append(f"without the .dat file: testDAQ writes it to {display_dir} for the live view, which deletes it")
+        save_config(cfg, conf, note=note_text, origin=f"XIAOLAB DAQ v{__version__}", header=header,
+                    run_number=run_number)
+        if sim:
+            daq = [sys.executable, "-m", "xiaolab_daq_gui.testing.fake_testdaq", "-c", conf]
+            daq += shlex.split(options)
+        else:
+            daq = [s.testdaq, "-c", conf]
+            if shutil.which("stdbuf"):          # line by line into the log, so the page sees every line at once
+                daq = ["stdbuf", "-oL", "-eL"] + daq
+        cmd = [sys.executable, "-m", "xiaolab_daq_gui.web.wrapper", "--pid-file", os.path.join(run_dir, "testdaq.pid"),
+               "--exit-file", os.path.join(run_dir, "testdaq.exit"), "--"] + daq
+        env = dict(os.environ, PYTHONPATH=str(PROJECT / "src"), PYTHONUNBUFFERED="1", OMP_NUM_THREADS="1",
+                   OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
+        with open(os.path.join(run_dir, "testdaq.log"), "w", encoding="utf-8") as log:
+            log.write("$ " + " ".join(shlex.quote(c) for c in daq) + "\n")
+            log.flush()
+            proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=run_dir,
+                                    env=env, start_new_session=True)
+        self._begin(Active(run_dir, cfg, daq, time.time(), user, sim, proc.pid, OutputParser(cfg),
+                           LiveStats(cfg), proc=proc, note=note_text, note_suffix=note_suffix, extra=dict(extra or {}),
+                           display_dir=display_dir))
+        self._write_current(self.active)
+        st.activity(user, "started a run", run_dir + (f" ({note_suffix})" if note_suffix else "")
+                    + (" (shown live, nothing kept)" if display_dir else ""))
+        return run_dir
+
+    def _begin(self, a: Active) -> None:
+        self.active = a
+        self.lines.clear()
+        self.line_no = 0
+        self.live_seq += 1
+        self.stats_seq += 1
+        a.log_file = open(a.path("testdaq.log"), "rb")
+        self.station.publish({"type": "log_reset"})
+        self.publish_state()
+
+    def _current_file(self) -> str:
+        return str(self.station.state_dir / "current_run.json")
+
+    def _write_current(self, a: Active) -> None:
+        write_atomic(self._current_file(), json.dumps({"run_dir": a.run_dir, "wrapper_pid": a.wrapper_pid,
+                                                       "started": a.started, "started_by": a.started_by,
+                                                       "simulator": a.simulator, "command": a.command, "note": a.note,
+                                                       "note_suffix": a.note_suffix, "extra": a.extra,
+                                                       "stop_sent_at": a.stop_sent_at, "stopped_by": a.stopped_by,
+                                                       "display_dir": a.display_dir}))
+
+    # ---- the configuration next to the data ----
+    def _write_side_conf(self, a: Active, data_path: str, end: str = "") -> None:
+        """NAME.conf next to the data file: the run's configuration, the note, and what is known of the run."""
+        name = os.path.basename(data_path)
+        header = [f"the settings of {name} (and of its .root file), kept next to the data",
+                  f"run folder {a.run_dir}",
+                  f"started by {a.started_by} at {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(a.started))}"
+                  + (" (simulator)" if a.simulator else "")]
+        if end:
+            header.append(end)
+        path = side_conf(data_path)
+        try:
+            save_config(a.cfg, path, note=a.note, header=header, origin=f"XIAOLAB DAQ v{__version__}")
+        except OSError as err:
+            problem = f"could not write {path}: {err}"
+            if problem not in a.problems:
+                a.problems.append(problem)
+            return
+        if data_path not in a.side_confs:
+            a.side_confs.append(data_path)
+
+    def note_changed(self) -> None:
+        """The note was edited: the run going takes it, and its saved copies follow."""
+        a = self.active
+        if a is None or a.note == run_note(self.station.run_note, a.note_suffix):
+            return
+        a.note = run_note(self.station.run_note, a.note_suffix)
+        for data_path in list(a.side_confs):
+            self._write_side_conf(a, data_path)
+        self._write_current(a)
+        self.publish_state()
+
+    # ---- during a run ----
+    def stop(self, user: str) -> None:
+        """SIGTERM to testDAQ, once: testDAQ ends the run at its next check. A second SIGTERM would end testDAQ at
+        once, without closing the data file (L5): a Stop that was sent already is not sent again (Kill is there for a
+        testDAQ that does not react)."""
+        a = self._need_active()
+        if a.stop_sent_at is not None:
+            return
+        if not self._signal(a, signal.SIGTERM):
+            raise RunError("testDAQ has ended already")
+        a.stop_sent_at, a.stopped_by = time.time(), user
+        self._write_current(a)              # kept over a server restart
+        self.station.activity(user, "stopped the run", a.run_dir)
+        self.publish_state()
+
+    def kill(self, user: str) -> None:
+        a = self._need_active()
+        if a.stop_sent_at is None or time.time() - a.stop_sent_at < KILL_AFTER_S:
+            raise RunError(f"Kill is possible {KILL_AFTER_S} s after Stop")
+        child = self._read_int(a.path("testdaq.pid"))
+        # testDAQ itself, so that the wrapper writes down how it ended; the wrapper only if testDAQ is unknown
+        targets = [child] if child and pid_runs(child, a.path("testdaq.conf")) else [a.wrapper_pid]
+        killed = False
+        for pid in targets:
+            try:
+                os.kill(pid, signal.SIGKILL)
+                killed = True
+            except (ProcessLookupError, TypeError):
+                pass
+        if not killed:
+            raise RunError("testDAQ has ended already")
+        a.killed_by = user
+        self.station.activity(user, "killed testDAQ", a.run_dir)
+        self.publish_state()
+
+    def _need_active(self) -> Active:
+        if self.active is None:
+            raise RunError("no run is going")
+        return self.active
+
+    def _signal(self, a: Active, sig: int) -> bool:
+        """Through the wrapper, which passes it on; straight to testDAQ if the wrapper has gone. Only to processes
+        that are this run's (their command line says so: a pid can be reused, L5)."""
+        for pid, marker in ((a.wrapper_pid, "xiaolab_daq_gui.web.wrapper"),
+                            (self._read_int(a.path("testdaq.pid")), a.path("testdaq.conf"))):
+            if pid and pid_runs(pid, marker):
+                try:
+                    os.kill(pid, sig)
+                    return True
+                except (ProcessLookupError, PermissionError):
+                    continue
+        return False
+
+    @staticmethod
+    def _read_int(path: str) -> int | None:
+        try:
+            with open(path) as f:
+                return int(f.read().strip())
+        except (OSError, ValueError):
+            return None
+
+    async def tick(self) -> None:
+        """Called every 0.2 s: new lines of the log, new waveforms, the end of the run."""
+        a = self.active
+        if a is None:
+            return
+        self._read_log(a)
+        now = time.time()
+        if now - a.last_poll >= self.station.settings.refresh_ms / 1000:
+            a.last_poll = now
+            await self._poll_data(a)
+        code = self._ended(a)
+        if code is not None:
+            await self._finish(a, code)
+        elif now - self._last_publish >= 1.0:
+            self.publish_state()
+
+    def _read_log(self, a: Active, final: bool = False) -> None:
+        """New lines of testdaq.log; final: also the last line, if it has no line end."""
+        data = a.log_file.read()
+        if not data and not (final and a.partial):
+            return
+        text = a.partial + a.decoder.decode(data, final=final)
+        lines = text.split("\n")
+        a.partial = "" if final else lines.pop()
+        if final and lines and lines[-1] == "":
+            lines.pop()
+        new = []
+        for line in lines:
+            line = line.rstrip("\r")
+            name = a.parser.feed(line)
+            if name == "data_file":
+                path = a.parser.state.data_files[-1]
+                if not os.path.isabs(path):     # testDAQ runs in the run folder
+                    path = os.path.join(a.run_dir, path)
+                    a.parser.state.data_files[-1] = path
+                a.followers.append(RawFollower(path))
+                if not a.display_dir:           # a part of a run without the .dat file is not kept
+                    self._write_side_conf(a, path)
+            elif name == "progress" and a.parser.state.t and not math.isnan(a.parser.state.bandwidth):
+                if not a.bandwidth or a.parser.state.t > a.bandwidth[-1][0]:
+                    a.bandwidth.append([a.parser.state.t, a.parser.state.bandwidth])
+            self.line_no += 1
+            entry = [self.line_no, line, is_error_line(line)]
+            self.lines.append(entry)
+            new.append(entry)
+        if new:
+            self.station.publish({"type": "log", "lines": new})
+            self.publish_state()
+
+    async def _poll_data(self, a: Active, rounds: int = 1) -> bool:
+        """Read what testDAQ wrote since the last time (in a thread: 64 MB per round at most)."""
+        got = False
+        for _ in range(rounds):
+            records = await asyncio.to_thread(self._poll_followers, a)
+            if not records:
+                break
+            got = True
+            for k in range(0, len(records), CHUNK):
+                for path, rec in records[k:k + CHUNK]:
+                    trigger = a.stats.add(rec)
+                    a.latest[rec.chid] = (rec, trigger)
+                    ring = a.recent.get(rec.chid)
+                    if ring is None:
+                        ring = a.recent[rec.chid] = deque(maxlen=RECENT_PER_CHANNEL)
+                    ring.append((path, replace(rec, samples=None)))     # the header only: the samples stay in the file
+                if k + CHUNK < len(records):
+                    await asyncio.sleep(0)      # the server answers the pages (and Stop) between two chunks (L3)
+        if len(a.display_gone) > a.display_cleaned:     # parts deleted: the combined view forgets their records, but
+            gone, a.display_cleaned = set(a.display_gone[a.display_cleaned:]), len(a.display_gone)
+            for chid, ring in list(a.recent.items()):   # a channel's newest stays: the live view has it in memory
+                newest = bool(ring) and ring[-1][0] in gone and chid in a.latest
+                ring = deque((e for e in ring if e[0] not in gone and (e[0] or not newest)), maxlen=RECENT_PER_CHANNEL)
+                if newest:                              # one such record a channel at most
+                    ring.append(("", a.latest[chid][0]))
+                a.recent[chid] = ring
+        if got:
+            self.live_seq += 1
+            self.stats_seq += 1
+            self.publish_stats()
+        return got
+
+    @staticmethod
+    def _poll_followers(a: Active) -> list:
+        """(data file, record) of every record completed since the last poll, the files in the order testDAQ wrote
+        them: a newer file only once the older ones are read to their end (C15: the records of two files came mixed),
+        and an older file is closed once read to its end after a newer one began (L16). A read that fails (an NFS
+        error) is tried again at the next poll from where it stopped; a damaged file is said once and not read
+        further (C1/L2: both started the file again from byte 0). A run without the .dat file deletes each part once
+        read, and skips the oldest when testDAQ is DISPLAY_PARTS ahead of it (the disk holds two parts at most)."""
+        out = []
+        last = len(a.followers) - 1
+        for i, f in enumerate(a.followers):
+            if f.damaged or f.finished:
+                continue
+            try:
+                got = f.poll()
+            except StreamError as err:
+                note = f"{os.path.basename(f.path)} is damaged ({err}): the live view does not read it further"
+                if note not in a.problems:
+                    a.problems.append(note)
+                continue
+            except OSError as err:
+                note = f"cannot read {os.path.basename(f.path)} ({err.strerror or err}): it is tried again"
+                if note not in a.problems:
+                    a.problems.append(note)
+                f.close()
+                break                       # the newer files wait: their records come later
+            out += [(f.path, r) for r in got]
+            try:
+                f.size = os.path.getsize(f.path)     # for the page, here in the thread (not in the event loop, L4)
+                more = f.size > f.bytes_read
+            except OSError:
+                more = False
+            if more:
+                break                       # this file has more: the newer ones wait
+            if i < last and not got:        # read to its end, and testDAQ writes a newer file: done with it
+                f.finished = True
+                f.close()
+        behind = [f for f in a.followers[:-1] if not (f.finished or f.damaged) and (f.size is None or f.bytes_read < f.size)
+                  ] if a.display_dir else []        # older parts with bytes not read yet (as far as known)
+        for f in behind[:max(0, len(behind) - DISPLAY_PARTS + 1)]:
+            f.finished = True
+            f.close()
+            a.problems.append(f"the live view fell behind testDAQ: the rest of {os.path.basename(f.path)} was skipped")
+        for f in a.followers[:-1] if a.display_dir else []:     # not the part testDAQ writes
+            if (f.finished or f.damaged) and f.path not in a.display_gone:
+                a.display_gone.append(f.path)
+                try:
+                    os.remove(f.path)
+                except FileNotFoundError:   # deleted by the server before this one
+                    pass
+                except OSError as err:
+                    a.problems.append(f"could not delete {f.path}: {err.strerror or err}")
+        return out
+
+    @staticmethod
+    def _keep_samples(a: Active) -> None:
+        """Each channel's newest records with their samples (KEEP_SAMPLES in all at most), so that the combined view
+        still shows the end of a run whose parts are deleted."""
+        chids = [chid for chid, ring in a.recent.items() if ring]
+        per = max(1, min(64, KEEP_SAMPLES // (max(1, len(chids)) * max(1, a.cfg.window_samples))))
+        for chid in chids:
+            kept = deque(maxlen=RECENT_PER_CHANNEL)
+            for path, rec in list(a.recent[chid])[-per:]:
+                with contextlib.suppress(OSError):
+                    kept.append((path, rec if rec.samples is not None else replace(rec, samples=read_samples(path, rec))))
+            a.recent[chid] = kept
+
+    def _ended(self, a: Active) -> int | None:
+        """testDAQ's exit code once the wrapper has ended, None while it runs."""
+        if a.proc is not None:
+            if a.proc.poll() is None:
+                return None
+        elif pid_runs(a.wrapper_pid, "xiaolab_daq_gui.web.wrapper"):
+            return None
+        code = self._read_int(a.path("testdaq.exit"))
+        if code is not None:
+            return code
+        # the wrapper has gone without saying how testDAQ ended: the run is over only when testDAQ is gone too
+        if pid_runs(self._read_int(a.path("testdaq.pid")), a.path("testdaq.conf")):
+            return None
+        return UNKNOWN_EXIT
+
+    async def _finish(self, a: Active, code: int) -> None:
+        """The run has ended: its last lines and data, its records (NAME.conf, run.json), then the next runs may start.
+        Whatever cannot be read or written is said in the run's errors; the run always ends (S10: a run.json that
+        could not be written, on a full disk or a folder that became read-only, left the run 'active' for ever)."""
+        try:
+            self._read_log(a, final=True)
+            while await self._poll_data(a, rounds=50):     # every byte that is left
+                pass
+        except (OSError, ValueError) as err:
+            a.problems.append(f"could not read the end of the run: {err}")
+        for f in a.followers:
+            f.close()
+        if a.display_dir:               # shown only: the newest samples stay in memory, the parts are deleted
+            try:
+                await asyncio.to_thread(self._keep_samples, a)
+            except Exception as err:    # the run ends all the same
+                a.problems.append(f"could not keep the last waveforms for the combined view: {err!r}")
+            problem = await asyncio.to_thread(remove_folder, a.display_dir)
+            if problem:
+                a.problems.append(problem)
+        try:
+            a.log_file.close()
+        except OSError:
+            pass
+        a.stats.finish()
+        state = a.parser.finish(code if code >= 0 else 1)
+        state.exit_code = None if code == UNKNOWN_EXIT else code
+        if code == UNKNOWN_EXIT:
+            state.errors.append("the run ended while the web server was not watching; testDAQ's exit code is unknown")
+        elif code < 0:
+            state.errors.insert(0, f"testDAQ was ended by signal {-code}" + (" (Kill)" if a.killed_by else ""))
+        ended_at = time.time()
+        if a.reattached:                    # it may have ended while no server watched: when the wrapper said so (L15)
+            try:
+                ended_at = min(ended_at, os.path.getmtime(a.path("testdaq.exit")))
+            except OSError:
+                pass
+        end = f"ended {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(ended_at))}: {state.phase}" + (
+            f", {a.stats.totals()['waveforms']} waveforms in the run's data files" if state.phase == "finished" else "")
+        for data_path in list(a.side_confs):
+            self._write_side_conf(a, data_path, end)
+        summary = {"run_folder": a.run_dir, "gui_version": __version__, "command": a.command, "note": a.note,
+                   "config_files": [side_conf(p) for p in a.side_confs],
+                   "started": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(a.started)),
+                   "ended": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ended_at)), "started_by": a.started_by,
+                   "stopped_by": a.stopped_by or None, "killed_by": a.killed_by or None, "simulator": a.simulator,
+                   "exit_code": state.exit_code, "phase": state.phase, "stop_requested": state.stop_requested,
+                   "data_files": [] if a.display_dir else state.data_files, "display_only": bool(a.display_dir),
+                   "events": state.events,
+                   "waveforms_in_files": a.stats.totals()["waveforms"], "errors": state.errors + a.problems,
+                   **{k: v for k, v in a.extra.items() if k == "sequence"}}
+        try:
+            write_atomic(a.path("run.json"), json.dumps(summary, indent=2) + "\n", private=False)
+        except OSError as err:
+            kept = self.station.state_dir / "unsaved_runs" / (os.path.basename(a.run_dir.rstrip("/")) + ".json")
+            problem = f"could not write run.json in {a.run_dir}: {err.strerror or err}"
+            summary["errors"].append(problem)
+            try:
+                write_atomic(kept, json.dumps(summary, indent=2) + "\n", private=False)
+                problem += f"; it is kept in {kept}"
+            except OSError:
+                pass
+            state.errors.append(problem)
+            self.station.activity("server", "could not write the run's record", problem)
+        try:
+            os.remove(self._current_file())
+        except OSError:
+            pass
+        self.last = self._snapshot(a, final=True)
+        self.last_latest, self.last_recent, self.last_cfg = a.latest, a.recent, a.cfg
+        self.active = None
+        self.stats_seq += 1
+        self.publish_stats(a)
+        self.publish_state()
+        self.station.activity(a.started_by, f"run ended: {state.phase}", a.run_dir)
+        files = [] if a.display_dir else [f for f in state.data_files if os.path.isfile(f) and os.path.getsize(f) > 0]
+        s = self.station.settings
+        if files and s.convert_to_root:
+            self.station.converter.add(files, a.run_dir, s.raw2root, run_json=a.path("run.json"), by=a.started_by)
+        if files and s.build_events:        # after the conversions: every card per trigger in NAME_events.root
+            self.station.converter.add_builds(files, a.run_dir, s.event_window_ns, config=a.path("testdaq.conf"),
+                                              run_json=a.path("run.json"), by=a.started_by)
+        seq = getattr(self.station, "sequence", None)
+        if seq is not None:             # a run of a sequence: the next one, or the end of the sequence
+            try:
+                seq.run_ended(a.run_dir, state.phase)
+            except Exception as err:    # the run has ended properly; only the sequence stops
+                self.station.activity("server", "error in the run sequence", repr(err))
+                seq.abort(f"stopped: an error in the server ({err!r})")
+
+    # ---- after a server restart ----
+    def load_last(self) -> None:
+        """The result of the newest run in the save folder, so that the page shows it after a restart. Nothing in
+        the run records can stop the server from starting (L10)."""
+        try:
+            self._load_last()
+        except Exception as err:
+            self.station.activity("server", "could not read the last run's record", repr(err)[:300])
+
+    def _load_last(self) -> None:
+        try:
+            folders = [os.path.join(self.station.settings.runs_folder(), d)
+                       for d in os.listdir(self.station.settings.runs_folder())]
+            runs = [f for f in folders if os.path.isfile(os.path.join(f, "run.json"))]
+            # the newest by its name (date_time of its start): a run.json changes later too, when the ROOT
+            # conversion of its files ends, and so an older run looked like the last one (L7)
+            dated = [f for f in runs if RUN_FOLDER.match(os.path.basename(f))]
+            newest = (max(dated, key=lambda f: os.path.basename(f)[:15]) if dated else
+                      max(runs, key=lambda f: os.path.getmtime(os.path.join(f, "run.json"))))
+            with open(os.path.join(newest, "run.json"), encoding="utf-8") as f:
+                s = json.load(f)
+            cfg, _ = load_config(os.path.join(newest, "testdaq.conf"))
+        except (OSError, ValueError, ConfigError):
+            return
+        try:                            # its output as the page showed it (the newest LOG_LINES lines)
+            with open(os.path.join(newest, "testdaq.log"), encoding="utf-8", errors="replace") as f:
+                tail = deque(f, maxlen=LOG_LINES)
+            self.lines.clear()
+            for k, line in enumerate(tail, 1):
+                line = line.rstrip("\r\n")
+                self.lines.append([k, line, is_error_line(line)])
+            self.line_no = len(tail)
+        except OSError:
+            pass
+        try:
+            started = time.mktime(time.strptime(str(s.get("started")), "%Y-%m-%d %H:%M:%S")) if s.get("started") else None
+        except (ValueError, OverflowError):             # an odd record: no start time, but the server starts (L10)
+            started = None
+        files = [{"path": p, "size": os.path.getsize(p) if os.path.exists(p) else None} for p in s.get("data_files", [])]
+        # the cards' states are not kept; after a restart each card of the run is "closed" (P1: none were shown)
+        boards = [{"index": i, "brdID": b.brdID, "address": b.address, "master": i == 0, "state": "closed",
+                   "message": "", "fw": ""} for i, b in enumerate(cfg.boards)]
+        self.last = {"active": False, "run_dir": newest, "started": started, "started_by": s.get("started_by") or "?",
+                     "note": s.get("note") or "", "cards": cards_of(cfg),
+                     "simulator": bool(s.get("simulator")), "phase": s.get("phase", "finished"), "boards": boards,
+                     "t": cfg.global_config.daqruntime if s.get("phase") == "finished" and not s.get("stop_requested") else 0,
+                     "runtime": cfg.global_config.daqruntime, "bandwidth": None, "events": s.get("events", 0),
+                     "data_files": files, "write_raw": bool(files), "display_only": bool(s.get("display_only")),
+                     "stop_requested": s.get("stop_requested", False),
+                     "stopped_by": s.get("stopped_by"), "killed_by": s.get("killed_by"), "exit_code": s.get("exit_code"),
+                     "waveforms_in_files": s.get("waveforms_in_files", 0), "errors": s.get("errors", []),
+                     "bandwidth_series": [], "from_record": True}
+        self.last_cfg = cfg
+
+    def reattach(self) -> None:
+        """Follow the run a server before this one started, if there is one. Nothing in its records can stop the
+        server from starting (L10: systemd started it again and again)."""
+        try:
+            self._reattach()
+        except Exception as err:            # its folder or records are not what they should be: said, and left
+            self.active = None
+            self.station.activity("server", "could not follow the run of the server before", repr(err)[:300])
+
+    def _reattach(self) -> None:
+        try:
+            with open(self._current_file(), encoding="utf-8") as f:
+                info = json.load(f)
+            run_dir = info["run_dir"]
+            cfg, _ = load_config(os.path.join(run_dir, "testdaq.conf"))
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        if os.path.exists(os.path.join(run_dir, "run.json")):
+            os.remove(self._current_file())
+            return
+        a = Active(run_dir, cfg, info.get("command", []), info.get("started", time.time()), info.get("started_by", ""),
+                   bool(info.get("simulator")), int(info.get("wrapper_pid") or 0), OutputParser(cfg), LiveStats(cfg),
+                   reattached=True, note=info.get("note") or "", note_suffix=str(info.get("note_suffix") or ""),
+                   extra=info["extra"] if isinstance(info.get("extra"), dict) else {},
+                   display_dir=str(info.get("display_dir") or ""))
+        if isinstance(info.get("stop_sent_at"), (int, float)):
+            a.stop_sent_at, a.stopped_by = float(info["stop_sent_at"]), str(info.get("stopped_by") or "")
+        self._begin(a)
+        self.station.activity("server", "found a run going after a restart and follows it again", run_dir)
+
+    def clean_display_dirs(self) -> None:
+        """Deletes the parts of runs without the .dat file that ended while no server watched (not the run going)."""
+        root = os.path.join(self.station.state_dir, DISPLAY_FOLDER)
+        going = self.active.display_dir if self.active else ""
+        with contextlib.suppress(OSError):
+            for name in os.listdir(root):
+                path = os.path.join(root, name)
+                problem = "" if path == going else remove_folder(path)
+                if problem:
+                    self.station.activity("server", "could not delete the parts of a run shown live only", problem)
+
+    # ---- for the page ----
+    def _snapshot(self, a: Active, final: bool = False) -> dict:
+        s = a.parser.state
+        files = []
+        sizes = {f.path: f.size for f in a.followers}     # measured in the polling thread (L4: not in the event loop)
+        for path in s.data_files:
+            size = sizes.get(path)
+            if size is None and final:
+                try:
+                    size = os.path.getsize(path)
+                except OSError:
+                    size = None
+            files.append({"path": path, "size": size})
+        out = {"active": not final, "run_dir": a.run_dir, "started": a.started, "started_by": a.started_by, "note": a.note,
+               "simulator": a.simulator, "phase": s.phase, "boards": [asdict(b) for b in s.boards], "t": s.t,
+               "runtime": a.cfg.global_config.daqruntime, "bandwidth": _nan_none(s.bandwidth),
+               "bandwidth_point": a.bandwidth[-1] if a.bandwidth else None, "events": s.events,
+               "data_files": [] if a.display_dir else files, "display_only": bool(a.display_dir),
+               "write_raw": bool(a.cfg.global_config.writeRawFile) and not a.display_dir,
+               "stop_sent_at": a.stop_sent_at, "stopped_by": a.stopped_by, "kill_after_s": KILL_AFTER_S,
+               "now": time.time(), "reattached": a.reattached, "errors": (s.errors + a.problems)[-5:],
+               "cards": cards_of(a.cfg)}
+        if final:
+            out.update(exit_code=s.exit_code, stop_requested=s.stop_requested, killed_by=a.killed_by,
+                       waveforms_in_files=a.stats.totals()["waveforms"], ended=time.time(),
+                       bandwidth_series=a.bandwidth)
+        return out
+
+    def snapshot(self, full: bool = False) -> dict:
+        """The run for the page: the one going, or else the last one. full: with the whole bandwidth series."""
+        a = self.active
+        if a is None:
+            return {"active": False, "last": self.last}
+        out = self._snapshot(a)
+        if full:
+            out["bandwidth_series"] = a.bandwidth
+        return out
+
+    def publish_state(self) -> None:
+        self._last_publish = time.time()
+        self.station.publish({"type": "run", "run": self.snapshot()})
+
+    def publish_stats(self, a: Active | None = None) -> None:
+        if self.stats_seq != self._sent_stats_seq:
+            self._sent_stats_seq = self.stats_seq
+            self.station.publish({"type": "stats", "stats": self.live_stats(a)})
+
+    def live_stats(self, a: Active | None = None) -> dict | None:
+        a = a or self.active
+        if a is None:
+            return self._last_stats
+        view = stats_view(a.stats, live=True, source="live", run_dir=a.run_dir, seq=self.stats_seq)
+        self._last_stats = view
+        return view
+
+    # ---- the combined view: channels of several boards in one plot, from one moment ----
+    def combined_snapshot(self, traces: list[tuple[int, int]]) -> dict:
+        """What live_combined needs, copied in the event loop (the polls change the record lists meanwhile)."""
+        a = self.active
+        recent, cfg = (a.recent, a.cfg) if a else (self.last_recent, self.last_cfg or self.station.cfg)
+        chids = {10000 + 10 * b + c for b, c in traces}
+        return {"recent": {chid: list(recent.get(chid, ())) for chid in chids}, "cfg": cfg, "running": a is not None,
+                "seq": self.live_seq}
+
+    @staticmethod
+    def live_combined(snap: dict, traces: list[tuple[int, int]], t_lo: float | None, t_hi: float | None, bins: int,
+                      yunit: str, align: str, window: int) -> dict:
+        """The combined plot of the run going (else the last run): of the newest 64 records of the first trace's
+        channel the newest that the most other traces share (a record of theirs within window ticks), and of every
+        trace that record; the samples are read from the data file (in a thread: this may read a network folder)."""
+        recent, cfg = snap["recent"], snap["cfg"]
+        pre = 2 * cfg.global_config.pulse_pre
+        chids = [10000 + 10 * b + c for b, c in traces]
+        times = {chid: [r.ttt for _, r in recent.get(chid, [])] for chid in set(chids)}
+        ref = recent.get(chids[0], []) if chids else []
+        best = None                                         # (traces matched, index of the reference record)
+        for i in range(len(ref) - 1, max(-1, len(ref) - 65), -1):
+            n = sum(1 for chid in chids[1:] if _near(times[chid], ref[i][1].ttt, window) is not None)
+            if best is None or n > best[0]:
+                best = (n, i)
+            if n == len(chids) - 1:
+                break
+        ref_ttt = ref[best[1]][1].ttt if best else None
+        picks = []
+        for (b, c), chid in zip(traces, chids):
+            board = cfg.board_by_id(b)
+            enabled = bool(board.channelenable >> c & 1) if board is not None else False
+            j = _near(times[chid], ref_ttt, window) if ref_ttt is not None else None
+            if j is None:
+                why = ("no waveform of the first channel yet" if ref_ttt is None else
+                       "nothing within the matching window" if times[chid] else "no waveform yet")
+                picks.append((None, None, enabled, why))
+                continue
+            path, rec = recent[chid][j]
+            try:
+                samples = rec.samples if rec.samples is not None else read_samples(path, rec)  # kept: deleted parts
+                picks.append((rec, samples, enabled, ""))
+            except OSError as err:
+                picks.append((None, None, enabled, str(err)))
+        out = combined_view(picks, traces, pre, ref_ttt, t_lo, t_hi, bins, yunit, align)
+        out.update(source="live", seq=snap["seq"], running=snap["running"], window_ns=window * TTT_NS,
+                   matched=best[0] + 1 if best else 0)
+        return out
+
+    def live_waveforms(self, brd_id: int, x0: int, x1: int | None, bins: int, since: int | None,
+                       span: tuple[int, int] | None = None, chans: list[int] | None = None,
+                       full: bool = False) -> dict:
+        if since is not None and since == self.live_seq:
+            return {"same": True, "seq": self.live_seq}
+        a = self.active
+        latest, cfg = (a.latest, a.cfg) if a else (self.last_latest, self.last_cfg or self.station.cfg)
+        board = cfg.board_by_id(brd_id)
+        channels = []
+        for c in range(CHANNELS) if chans is None else chans:
+            chid = 10000 + 10 * brd_id + c
+            rec, trigger = latest.get(chid, (None, None))
+            channels.append(channel_view(rec, rec.samples if rec is not None else None,
+                                         bool(board.channelenable >> c & 1) if board else True, chid, trigger,
+                                         cfg.window_samples, x0, x1, bins, reference_lines(cfg, brd_id, c), span, full))
+        run_dir = a.run_dir if a else (self.last or {}).get("run_dir")
+        settings = {"source": "live", "run_dir": run_dir, "run": os.path.basename(run_dir) if run_dir else None,
+                    "expected": cfg.window_samples, "trigmode": cfg.global_config.trigmode}
+        return {"source": "live", "board": brd_id, "seq": self.live_seq, "running": a is not None,
+                "settings": settings, "channels": channels}

@@ -1,0 +1,84 @@
+# Installing XIAOLAB DAQ
+
+Back to the [README](README.md).
+
+## Install and update (on $YOUR_SERVER)
+
+1. Once, as your normal user (no sudo), set up this folder: it downloads the exact packages of `requirements.lock` from the official PyPI server into `wheels/` and makes the Python environment `SJTU_XIAOLAB/`.
+
+   ```bash
+   cd $YOUR_INSTALL_DIR/XIAOLAB_DAQ_GUI
+   ./setup.sh
+   ```
+
+2. The first build: it goes to `/opt/XIAOLAB_DAQ_WEB`, adds the command `xiaolab-daq-web`, installs the systemd service `xiaolab-daq-web` that runs the server as the account you name (it needs the raw data folder, so the owner of `DAQ_yy_data/raw`), and makes the first admin account (it asks for the password):
+
+   ```bash
+   sudo ./build.sh --service-user $YOUR_USER --admin $YOUR_USER
+   ```
+
+   The default program paths (testDAQ, raw2root_new, the analysis scripts) come from the folder that holds `ad9694daqtrigchain` and `SJTU_TOFmeter`: by default the folder above this one, if `ad9694daqtrigchain` is there; elsewhere add `--workspace $YOUR_WORKSPACE`. The service keeps it (as `XIAOLAB_DAQ_WORKSPACE`), and paths set on the Settings page always win.
+
+3. Every update: `sudo ./build.sh` (the service keeps its account, port and workspace; a run that is going goes on, and open pages load again by themselves). Check a build with `./run_tests.sh --build /opt/XIAOLAB_DAQ_WEB`; `BUILD_INFO` in the build says its version and git commit.
+4. **Updating to v1.0.28 (a folder for every run)**, in this order: (1) `sudo ./build.sh`; (2) on the Configuration page set the raw data folder to the folder the run folders go in, `$YOUR_DATA_DIR/DAQ_yy_data` (not `…/raw`), and Save; (3) take a short run: it appears as `DAQ_yy_data/run#####/dat` with the number after the last one in `raw/`; (4) only then move the older runs: `python3 SJTU_TOFmeter/DAQ_YY/scripts/organize_runs.py $YOUR_DATA_DIR/DAQ_yy_data/raw` (a dry run), then the same with `--do`. Moved the other way round, testDAQ would find no .dat left in `raw/` and number the next run 0 (Start refuses that case).
+
+4. Accounts from the command line, as the service account:
+
+   ```bash
+   sudo -u $YOUR_USER xiaolab-daq-web user add alice --role operator     # asks for the password
+   sudo -u $YOUR_USER xiaolab-daq-web user list
+   sudo -u $YOUR_USER xiaolab-daq-web user password alice
+   sudo -u $YOUR_USER xiaolab-daq-web user role alice viewer
+   ```
+
+5. The service: `sudo systemctl status xiaolab-daq-web`, `sudo systemctl restart xiaolab-daq-web`, its log `sudo journalctl -u xiaolab-daq-web`. Remove everything with `sudo systemctl disable --now xiaolab-daq-web; sudo rm -rf /opt/XIAOLAB_DAQ_WEB /usr/local/bin/xiaolab-daq-web /etc/systemd/system/xiaolab-daq-web.service`.
+
+`./build.sh --help` lists the options (another folder, `--port`, `--no-service`, ...). The build installs only the files in `wheels/`, so it needs no network, and it never writes into this folder; if a build fails, the earlier one is put back. The desktop window of v0.0.5 and earlier (`/opt/XIAOLAB_DAQ_GUI`, command `xiaolab-daq-gui`) is not touched; remove it with `sudo rm -rf /opt/XIAOLAB_DAQ_GUI /usr/local/bin/xiaolab-daq-gui` when nobody needs it.
+
+To try the page from this folder without the service, as yourself and on another port: `./run_web.sh serve --port 8766` (your own settings and accounts; turn on the simulator on the Settings page to run without the cards).
+
+## Where the server keeps its own files
+
+All files of the server belong to the account it runs as (the service account, e.g. $YOUR_USER):
+
+| What | Where |
+|---|---|
+| Server settings | `~/.config/xiaolab_daq_gui/web.json` |
+| Accounts, sign-ins, the activity log, the run being followed, the ROOT queue, the run sequence | `~/.local/state/xiaolab_daq_gui/` (only that account can read it) |
+| Run records and users' outputs | the save folder (a setting; default `~/XIAOLAB_DAQ_runs`) |
+
+The data need about 19 GB per hour with the current configuration, twice that with the ROOT files, and once more with `NAME_events.root` (**Build events**).
+
+## Versions
+
+The version is vMAJOR.MINOR.PATCH (on the page, top left; in `xiaolab-daq-web --version`, `BUILD_INFO` and every `run.json`). Every change adds 1 to PATCH. MINOR (a bigger step) and MAJOR (major changes, releases) change only when you choose so. Each version is one commit with the tag `vX.Y.Z` in the local git repository of this folder (it has no remote; nothing is pushed), and [CHANGELOG.md](CHANGELOG.md) says what changed.
+
+```bash
+./version.sh                                   # the version, its commit, and what changed since
+./version.sh minor -m "Used for the first beam test"     # e.g. v1.0.7 -> v1.1.0, and commit + tag
+./version.sh major -m "Second release"         # e.g. v1.3.2 -> v2.0.0
+./version.sh commit -m "..."                   # after you changed the number in __init__.py by hand
+git log --oneline --decorate                   # every version
+git diff v1.0.0 v1.0.1 --stat                  # the files one version changed
+```
+
+A step takes the notes under "Unreleased" in CHANGELOG.md (and each `-m NOTE`), puts them under the new version, writes the number into `src/xiaolab_daq_gui/__init__.py`, and commits every change in this folder. To build an older version: `git checkout vX.Y.Z && ./setup.sh && sudo ./build.sh ... && git checkout main` (the desktop versions, v0.0.5 and earlier, have their own README and build).
+
+## Safety
+
+The server listens on 127.0.0.1 only and answers only to local addresses, so it is reached through ssh (where your $YOUR_SERVER login is checked) and cannot be tricked into answering another website. Passwords are kept as salted scrypt hashes; the sign-in cookie cannot be read by scripts and is never sent by other websites; every change must come from the page itself; the passwords of a name are tried one at a time, and after a wrong one the next waits longer (0.5 s, 1 s, 2 s, … up to 30 s), so guessing is slow while the right password always signs in. A new password, or an account removed and made again (also from the command line), ends the sign-ins made before, and a page whose rights changed is disconnected and checked again. The server runs as the service account, never as root, and starts testDAQ as that account. Only admins choose the programs it runs. **Save** writes only `NAME.conf` files, never into a hidden folder of the home folder, the server's own folders or over a run's records; the files the server writes next to the data get names no one can guess and are never written through a link.
+
+**The raw data folder is writable by the whole group ($YOUR_GROUP) and has no sticky bit**, so any member could delete or rename the files of others there. Recommended, once, by its owner: `chmod +t $YOUR_DATA_DIR/DAQ_yy_data/raw` (then only a file's owner may delete or rename it).
+
+## The folders
+
+| Path | Content |
+|---|---|
+| `setup.sh`, `build.sh`, `run_web.sh`, `run_tests.sh` | setup, build and service, start (or the account commands), tests |
+| `version.sh`, `CHANGELOG.md` | the version number and what changed in each version |
+| `requirements.lock` | the exact package versions the server is tested with |
+| `src/xiaolab_daq_gui/core/` | no web: the configuration, the data files, the event builder ([README](src/xiaolab_daq_gui/core/README.md)) |
+| `src/xiaolab_daq_gui/web/` | the server and the page ([README](src/xiaolab_daq_gui/web/README.md)) |
+| `src/xiaolab_daq_gui/testing/fake_testdaq.py` | the simulator (`--short`, `--missing`, `--pulse AMP`, `--fail link:N`, `fw:N`, `trigger`) |
+| `tests/` | automatic tests ([README](tests/README.md)) |
+| `wheels/`, `SJTU_XIAOLAB/` | made by `setup.sh`: the packages and the Python environment |

@@ -1,0 +1,10 @@
+# made by setup.sh
+/SJTU_XIAOLAB/
+/wheels/
+
+# made by the tests
+/.test_tmp/
+
+# Python bytecode caches
+__pycache__/
+*.py[cod]
