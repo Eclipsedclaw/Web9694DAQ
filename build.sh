@@ -217,6 +217,9 @@ Restart=on-failure
 RestartSec=5
 # a run goes on when the server stops or restarts: only the server is stopped, not testDAQ
 KillMode=process
+# run folders and files writable by the group, as the raw data folder: the analysis of another group member puts
+# its results into the run folder (runNNNNN/L0, L1, ...); private files keep their own modes (0600, folders 0700)
+UMask=0002
 Environment=PYTHONUNBUFFERED=1
 ${workspace:+Environment=XIAOLAB_DAQ_WORKSPACE=$workspace}
 

@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.31 (2026-12-11)
+
+- The service runs with `UMask=0002` (build.sh's unit): new run folders and files are writable by the group, as the raw data folder, so the analysis of another group member can write its results into the run folder (runNNNNN/L0, L1, ...). With systemd's default 022 they were read-only for the group (runs made by the service). Private files keep their own modes (0600, folders 0700). Takes effect after `sudo ./build.sh` (rewrites and restarts the service); run folders made before need `chmod g+w` once by their owner
+
 ## v1.0.30 (2026-12-10)
 
 - No personal names or paths in the code before the repository goes public: messages say "the server" (the ssh hint prints the real host name when it runs), examples use $YOUR_USER / $YOUR_SERVER
