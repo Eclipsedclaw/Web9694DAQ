@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.32 (2026-12-14)
+
+- The live plots (Channels and Combined) take the newest waveforms once a second, whatever the refresh setting (was every refresh, 0.5 s by default, down to 0.2 s): the means, FFT and histograms add one record a second. While following a run the server now reads the samples only of each channel's newest record in each read, the only ones a plot can show; every record is still counted (Progress, Overview), and nothing changes in what is written to disk (testDAQ's files, ROOT conversion, event building, run records). The Settings label says what the refresh does now: *counters refresh (ms); plots once a second*
+
 ## v1.0.31 (2026-12-11)
 
 - The service runs with `UMask=0002` (build.sh's unit): new run folders and files are writable by the group, as the raw data folder, so the analysis of another group member can write its results into the run folder (runNNNNN/L0, L1, ...). With systemd's default 022 they were read-only for the group (runs made by the service). Private files keep their own modes (0600, folders 0700). Takes effect after `sudo ./build.sh` (rewrites and restarts the service); run folders made before need `chmod g+w` once by their owner

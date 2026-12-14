@@ -25,6 +25,8 @@ const CHANNELS = 8;
 const PLOTS = [["wave", T("Waveforms")], ["fft", T("FFT")], ["hist", T("Histogram")]];
 const AVERAGES = [1, 4, 16, 64];
 const BASELINE_N = 20;          // a waveform's baseline: the mean of its first 20 samples (as the server's)
+const LIVE_PLOT_MS = 1000;      // live, the plots take the newest records once a second, whatever the refresh setting
+                                // (no eye follows faster; the records in between are counted, not plotted)
 
 function loadJSON(key, fallback) {
   try { return { ...fallback, ...(JSON.parse(store(key) || "null") || {}) }; } catch (e) { return { ...fallback }; }
@@ -819,7 +821,7 @@ export function wavePanel(app, { onBoard } = {}) {
   enlarge(null);
   setView(viewMode);
   const timer = setInterval(() => { if (source === "live" && !paused) { if (viewMode === "combined") combo.load(false); else load(false); } },
-                            Math.max(200, app.state.settings.values.refresh_ms || 500));
+                            LIVE_PLOT_MS);
   // the first data once the panel is on the page (the number of points follows the width of the plots)
   requestAnimationFrame(() => { layout(); if (source === "file") { if (file) openFile(file); } else load(true); });
 

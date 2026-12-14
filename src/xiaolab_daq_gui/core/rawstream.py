@@ -46,12 +46,16 @@ class Record:
         return (self.chid - 10000) % 10
 
 
-def parse_records(buf, base_offset: int = 0, with_samples: bool = True) -> tuple[list[Record], int]:
-    """The complete records at the start of buf, and the number of bytes they use.
+def parse_records(buf, base_offset: int = 0, with_samples: bool | str = True) -> tuple[list[Record], int]:
+    """The complete records at the start of buf, and the number of bytes they use. with_samples: every record's
+    samples (True), none (False), or "newest": only those of each channel's newest record (and of its newest one
+    with samples, if that is older), as the live view shows no other; every header is read in all three.
 
     Bytes after the last complete record (a record still being written) are not used."""
     view = memoryview(buf)
     records, pos, end = [], 0, len(view)
+    newest = with_samples == "newest"
+    with_samples = bool(with_samples) and not newest
     while end - pos >= HEADER_SIZE:
         header, chid, ttt, tbusy = HEADER.unpack_from(view, pos)
         protocol, size = header >> 24, header & 0xFFFFFF
@@ -65,6 +69,16 @@ def parse_records(buf, base_offset: int = 0, with_samples: bool = True) -> tuple
             samples = np.frombuffer(view, dtype="<u2", count=nsamps, offset=pos + HEADER_SIZE).copy()
         records.append(Record(chid, ttt, tbusy, nsamps, protocol, base_offset + pos, samples))
         pos += size
+    if newest:
+        keep = {}                       # chid: its newest record; -chid: its newest record with samples
+        for i, rec in enumerate(records):
+            keep[rec.chid] = i
+            if rec.nsamps:
+                keep[-rec.chid] = i
+        for i in set(keep.values()):
+            rec = records[i]
+            rec.samples = np.frombuffer(view, dtype="<u2", count=rec.nsamps,
+                                        offset=rec.offset - base_offset + HEADER_SIZE).copy()
     return records, pos
 
 
@@ -76,7 +90,7 @@ class RawFollower:
     before it have been delivered. (Before, both started the file again from byte 0 with the old bytes still
     waiting: every record was counted twice, or the waiting bytes grew by a whole read at every poll.)"""
 
-    def __init__(self, path: str, max_bytes_per_poll: int = 64 << 20, with_samples: bool = True):
+    def __init__(self, path: str, max_bytes_per_poll: int = 64 << 20, with_samples: bool | str = True):
         self.path = path
         self.max_bytes = max_bytes_per_poll
         self.with_samples = with_samples

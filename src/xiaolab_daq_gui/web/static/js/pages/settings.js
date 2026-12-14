@@ -15,7 +15,7 @@ const FIELDS = [
   ["convert_to_root", T("Convert to ROOT after the run"), "bool"],
   ["run_folders", T("a folder for every run"), "bool"],
   ["build_events", T("Build events after the run"), "bool"], ["event_window_ns", T("event window (ns)"), "int"],
-  ["refresh_ms", T("refresh (ms)"), "int"],
+  ["refresh_ms", T("counters refresh (ms); plots once a second"), "int"],
 ];
 // what the chooser of a file setting shows first (all files one click away)
 const PROGRAMS = [[T("programs"), (e) => e.exec], ["all", () => true]];

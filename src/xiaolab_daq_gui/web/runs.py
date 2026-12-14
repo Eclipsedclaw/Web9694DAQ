@@ -438,7 +438,8 @@ class RunManager:
                 if not os.path.isabs(path):     # testDAQ runs in the run folder
                     path = os.path.join(a.run_dir, path)
                     a.parser.state.data_files[-1] = path
-                a.followers.append(RawFollower(path))
+                a.followers.append(RawFollower(path, with_samples="newest"))   # every record counted; the plots
+                # show only each channel's newest, so only its samples are read (the file itself is not touched)
                 if not a.display_dir:           # a part of a run without the .dat file is not kept
                     self._write_side_conf(a, path)
             elif name == "progress" and a.parser.state.t and not math.isnan(a.parser.state.bandwidth):
@@ -467,7 +468,7 @@ class RunManager:
                     ring = a.recent.get(rec.chid)
                     if ring is None:
                         ring = a.recent[rec.chid] = deque(maxlen=RECENT_PER_CHANNEL)
-                    ring.append((path, replace(rec, samples=None)))     # the header only: the samples stay in the file
+                    ring.append((path, rec if rec.samples is None else replace(rec, samples=None)))  # the header only
                 if k + CHUNK < len(records):
                     await asyncio.sleep(0)      # the server answers the pages (and Stop) between two chunks (L3)
         if len(a.display_gone) > a.display_cleaned:     # parts deleted: the combined view forgets their records, but

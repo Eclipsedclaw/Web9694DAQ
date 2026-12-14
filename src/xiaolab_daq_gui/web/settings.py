@@ -52,7 +52,7 @@ class ServerSettings:
                                     # and runNNNNN/root (.root); off: every run's files in the raw data folder
     build_events: bool = False      # after every run, also NAME_events.root: every card's waveforms per trigger
     event_window_ns: int = 1000     # the window of an event (core/eventbuild.py)
-    refresh_ms: int = 500           # how often the live view reads the data file
+    refresh_ms: int = 500           # how often the live view reads the data file (the counters; plots: once a second)
     guests: bool = True             # people who are not signed in may view and use the viewer tools
 
     def runs_folder(self) -> str:

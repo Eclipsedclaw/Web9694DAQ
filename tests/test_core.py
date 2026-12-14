@@ -6,6 +6,7 @@ import io
 import os
 import random
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -261,6 +262,23 @@ class StreamTests(unittest.TestCase):
         from xiaolab_daq_gui.core.rawstream import StreamError
         with self.assertRaises(StreamError):
             parse_records(HEADER.pack(0x12000040, 10010, 0, 0) + bytes(40))
+
+    def test_newest_samples_only(self):
+        """with_samples="newest" (the live view): every header, the samples only of each channel's newest record
+        and of its newest one with samples; those as a full read gives them."""
+        def rec(chid, ttt, values):
+            return HEADER.pack(0xB1 << 24 | 24 + 2 * len(values), chid, ttt, ttt) + struct.pack(f"<{len(values)}H", *values)
+        data = (rec(10010, 1, [5, 6, 7, 8]) + rec(10011, 1, [1, 2]) + rec(10010, 2, [9, 10, 11])
+                + rec(10011, 2, [3, 4, 5, 6, 7]) + rec(10010, 3, []) + rec(10012, 3, [42]) + b"\xb1\x00")   # + a partial one
+        full, used = parse_records(data)
+        newest, used2 = parse_records(data, 100, with_samples="newest")
+        heads = lambda rs, base: [(r.chid, r.ttt, r.tbusy, r.nsamps, r.protocol, r.offset - base) for r in rs]
+        self.assertEqual((heads(newest, 100), used2), (heads(full, 0), used))
+        self.assertEqual([i for i, r in enumerate(newest) if r.samples is not None], [2, 3, 4, 5])
+        for a, b in zip(full, newest):
+            if b.samples is not None:
+                self.assertEqual(b.samples.tolist(), a.samples.tolist())
+        self.assertTrue(all(r.samples is None for r in parse_records(data, with_samples=False)[0]))
 
 
 class OutputTests(unittest.TestCase):
