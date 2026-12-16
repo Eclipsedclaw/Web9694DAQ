@@ -31,6 +31,14 @@ Some of it is not in the comments of `testdaq.conf`; it comes from `testDAQ.cpp`
   on every pass and prints a last `t N s … nEvtTot` line after its last read, so the Run page gets the final
   run time and count (software trigger mode can still run up to 1 s longer). A new `.dat` file starts every
   2 GiB. Out of range, the library uses pulse_pre = 20 (outside 5–1020) and trig_pre, trig_post = 1 (for 0).
+- **Reading the boards** (testDAQ of 2026-12-16, `multiThread` in global_config, default 1). With 1, one thread per
+  board receives its data (`recvData` waits at most 1 s: the library sets that receive timeout on the socket) and one
+  writer thread counts the records and writes them in the order they arrive; each board's records stay in order. At
+  most 1 GiB may wait to be written; then the board threads wait and testDAQ prints `warning: writing is slower than
+  reading` (the log shows it as an error line). With 0 the boards are read one after another, as before. testDAQ
+  prints which (`multi-thread reading: N board threads and a writer thread` or `single-thread reading: …`); a
+  testDAQ built before 2026-12-16 ignores the key. In both modes damaged data (`wrong eventSize`) or a data file that
+  cannot be made now end the run like Stop (file and boards closed, exit code 1); before, testDAQ quit at once.
 
 ## The files of a run
 

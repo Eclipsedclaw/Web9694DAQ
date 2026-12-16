@@ -31,7 +31,7 @@ Then open **http://localhost:8765** (VS Code Remote-SSH: add port 8765 on the **
 
 ## A run in five steps
 
-1. **Configuration**: the trigger and start mode, the record window, the raw data folder, and each card (in chain order, the first is the trigger master) with its channels, pulse directions and thresholds. Write a **Note** about the runs. Edits are kept on the server for the next run; **Save** writes them into the file.
+1. **Configuration**: the trigger and start mode, the record window, the raw data folder, whether testDAQ reads every card in a thread of its own (*reading*, on by default), and each card (in chain order, the first is the trigger master) with its channels, pulse directions and thresholds. Write a **Note** about the runs. Edits are kept on the server for the next run; **Save** writes them into the file.
 2. **Run** → **Check links**: each card's dot turns green.
 3. **Start run** (the note can be edited once more), or **Sequence…** for several runs one after the other (repeats, or a scan of the thresholds or the record window).
 4. Watch it: the waveforms on the left; the tabs **Plot** (what the plots show), **Progress** (each card's state, triggers, rates) and **Setup** (the cards and their cables). **Stop** ends it cleanly.

@@ -100,6 +100,7 @@ def main(argv: list[str] | None = None) -> int:
                         ("Trig Post", g.trig_post)):
         say(f"{text}: {value}")
     say(f"DAQ Runtime: {g.daqruntime}s")
+    say(f"Multi Thread: {g.multiThread}")
     say("\n--- Board Configurations ---")
     for b in cfg.boards:
         say(f"Board ID: {b.brdID}, IP: {b.IP}, Channel Enable: 0x{b.channelenable:x}, "
@@ -168,6 +169,9 @@ def main(argv: list[str] | None = None) -> int:
     if g.writeRawFile:
         out = open_part()
     say("FPGA ver=0x3004 (0x3003 for FW1, 0x3004 for FW2)")
+    readers = sum(1 for b in cfg.boards if b.channelenable)         # as testDAQ of 2026-12-16: the reading mode
+    say(f"multi-thread reading: {readers} board threads and a writer thread" if g.multiThread
+        else "single-thread reading: the boards in turn (multiThread = 0)")
 
     full = cfg.window_samples
     channels = [(b, c, b.channel_id(c)) for b in cfg.boards for c in b.enabled_channels()]

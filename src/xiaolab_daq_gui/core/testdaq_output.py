@@ -50,7 +50,7 @@ PATTERNS = {
 # lines shown as errors in the log
 ERROR_HINTS = re.compile(r"error|fail|timeouted|unexpected|not connected|not configured|doesnot exist|"
                          r"duplicate|out of range|wrong eventSize|not yet received|invalid|missing brdID|"
-                         r"missing IP|cannot|not started", re.IGNORECASE)
+                         r"missing IP|cannot|not started|writing is slower than reading", re.IGNORECASE)
 
 
 PATHS = re.compile(r"(?:\.{0,2}/|~/)[^\s:;,'\"]*|\S+\.(?:dat|root|conf|log|txt)\b")

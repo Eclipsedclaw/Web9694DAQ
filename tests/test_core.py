@@ -5,6 +5,7 @@ import glob
 import io
 import os
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -159,6 +160,19 @@ class RunFolderTests(unittest.TestCase):
         again, notes = config_from_text(text)
         self.assertFalse(any("runNumber" in n for n in notes))
         self.assertEqual(again.global_config.daqruntime, cfg.global_config.daqruntime)
+
+    def test_multi_thread_setting(self):
+        """multiThread (testDAQ of 2026-12-16): 1 when the file has none, without a note; written into every file;
+        only 0 and 1, as testDAQ stops at other values."""
+        text = config_to_text(DaqConfig(boards=[BoardConfig(1, "63.19")]))
+        self.assertEqual(parse_libconfig(text)["global_config"]["multiThread"], 1)
+        cfg, notes = config_from_text(re.sub(r"^\s*multiThread=.*\n", "", text, flags=re.M))
+        self.assertEqual((cfg.global_config.multiThread, notes), (1, []))
+        cfg.global_config.multiThread = 0
+        self.assertEqual(config_from_text(config_to_text(cfg))[0].global_config.multiThread, 0)
+        self.assertEqual([p for p in check_config(cfg, check_paths=False) if "multiThread" in p.where], [])
+        cfg.global_config.multiThread = 2
+        self.assertIn("global.multiThread", {p.where for p in check_config(cfg, check_paths=False) if p.level == "error"})
 
 
 @unittest.skipUnless(os.path.exists(RUN00001), "needs run00001")
@@ -323,6 +337,7 @@ class SimulatorTests(unittest.TestCase):
             run = subprocess.run([sys.executable, "-m", "xiaolab_daq_gui.testing.fake_testdaq", "-c", conf,
                                   "--rate", "10", "--seed", "1"], capture_output=True, text=True, timeout=60, cwd=d)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertRegex(run.stdout, r"multi-thread reading: \d+ board threads and a writer thread")
             parser = OutputParser(cfg)
             for line in run.stdout.splitlines():
                 parser.feed(line)

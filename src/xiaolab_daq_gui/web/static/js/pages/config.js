@@ -326,6 +326,8 @@ export function configPage(root, app) {
     }
     grid.append(h("span"), h("span.hint.explain-line", { id: "window-info" }));
     const raw = toggle(t("write the .dat file"), Boolean(g.writeRawFile), (on) => { g.writeRawFile = on ? 1 : 0; edited(); }, { disabled: !can });
+    const threads = toggle(t("a reading thread per board"), g.multiThread !== 0, (on) => { g.multiThread = on ? 1 : 0; edited(); }, { disabled: !can });
+    inputs["global.multiThread"] = threads;
     const rawDir = text(() => g.rawdataFileDir, (v) => { g.rawdataFileDir = v; }, "global.rawdataFileDir", "min(560px, 100%)");
     const rawPick = h("button.btn.btn-sm", { type: "button", disabled: !can, onclick: async () => {
       const p = await choosePath({ title: t("Raw data folder"), want: "folder", start: absolute(g.rawdataFileDir) });
@@ -335,6 +337,8 @@ export function configPage(root, app) {
                          t("On: the waveforms go to run#####_file####_DATE_TIME.dat in the raw data folder, a new file every 2 GiB. Off: nothing is kept, but the Run page still shows the waveforms live: testDAQ writes them into a folder of the web server's own, which deletes each file once read and the rest when the run ends.")),
                 ...field(t("raw data folder"), [rawDir, rawPick],
                          t("Must exist, or testDAQ stops (not needed while the .dat file is not written). A run's number is one more than that of the newest run*.dat in this folder.")),
+                ...field(t("reading"), threads,
+                         t("On: testDAQ receives every board's data in a thread of its own, while one more thread counts the waveforms and writes them, so a board with much data does not hold up the others. Off: the boards are read one after another, as before 2026-12-16. A testDAQ built before 2026-12-16 ignores this setting.")),
                 ...field(t("firmware date"), text(() => g.fwDate, (v) => { g.fwDate = v; }, "global.fwDate", "140px"),
                          t("Must equal the firmware date of every board, or testDAQ stops: change it only after new firmware was programmed.")),
                 ...field(t("debug level"), number(() => g.debugLevel, (v) => { g.debugLevel = v; }, "global.debugLevel"),

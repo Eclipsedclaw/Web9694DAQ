@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.33 (2026-12-16)
+
+- testDAQ's multi-thread reading (2026-12-16): the setting *reading* on the Configuration page (`multiThread` in testdaq.conf, 1 = a reading thread per card and a writer thread, 0 = the cards in turn; default 1) is written into every configuration and checked (0 or 1, else testDAQ stops); a file without it reads as 1 and gives no note. The simulator prints the reading mode as testDAQ does; testDAQ's `warning: writing is slower than reading` shows as an error line in the log
+
 ## v1.0.32 (2026-12-14)
 
 - The live plots (Channels and Combined) take the newest waveforms once a second, whatever the refresh setting (was every refresh, 0.5 s by default, down to 0.2 s): the means, FFT and histograms add one record a second. While following a run the server now reads the samples only of each channel's newest record in each read, the only ones a plot can show; every record is still counted (Progress, Overview), and nothing changes in what is written to disk (testDAQ's files, ROOT conversion, event building, run records). The Settings label says what the refresh does now: *counters refresh (ms); plots once a second*

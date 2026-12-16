@@ -109,6 +109,10 @@ class GlobalConfig:
     trig_pre: int = 10
     trig_post: int = 100
     daqruntime: int = 60
+    multiThread: int = 1        # testDAQ of 2026-12-16 on: 1 one reading thread per board, 0 the boards in turn
+
+
+OPTIONAL_GLOBALS = {"multiThread"}     # testDAQ takes its default without a warning: no note when it is missing
 
 
 @dataclass
@@ -274,7 +278,7 @@ def _config_from_text(text: str) -> tuple[DaqConfig, list[str]]:
     for key, default in vars(GlobalConfig()).items():
         if key in gc:
             setattr(g, key, _typed(gc[key], type(default), f"global_config.{key}"))
-        else:
+        elif key not in OPTIONAL_GLOBALS:
             notes.append(f"global_config.{key} missing, testDAQ uses {default!r}")
     boards = []
     for n, bc in enumerate(root["board_config"]):
@@ -387,6 +391,7 @@ def config_to_text(cfg: DaqConfig, origin: str = "XIAOLAB DAQ GUI", note: str = 
            line(f"trig_pre={g.trig_pre};", "unit 16 ns, max 4000 (64 us)"),
            line(f"trig_post={g.trig_post};", "unit 1024 ns, max 0xFFFF (67 ms)"),
            line(f"daqruntime={g.daqruntime};", "run length in seconds"),
+           line(f"multiThread={g.multiThread};", "1: a reading thread per board and a writer thread, 0: the boards in turn"),
            *([line(f"runNumber={int(run_number)};", "this run's number, given by the server (a folder per run)")]
              if run_number is not None else []),
            "};",
@@ -527,6 +532,8 @@ def check_config(cfg: DaqConfig, check_paths: bool = True, base: str | None = No
             err(f"global.{key}", f"{key} must be in [0, 0xFFFF]")
     if g.writeRawFile not in (0, 1):
         warn("global.writeRawFile", "writeRawFile is normally 0 or 1")
+    if g.multiThread not in (0, 1):
+        err("global.multiThread", f"multiThread must be 0 or 1, not {g.multiThread} (testDAQ stops)")
     if g.trigmode not in TRIG_MODES:
         err("global.trigmode", f"trigmode {g.trigmode} is not one of 0-3")
     if g.ctrlmode not in CTRL_MODES:
