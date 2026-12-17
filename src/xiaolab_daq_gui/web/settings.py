@@ -47,7 +47,8 @@ class ServerSettings:
     root_setup: str = "/opt/root/root_install/bin/thisroot.sh"     # sourced before the analysis scripts (PyROOT)
     runs_dir: str = ""              # run records and users' outputs; empty: ~/XIAOLAB_DAQ_runs
     data_dirs: list[str] = field(default_factory=list)     # more folders whose data files users may open
-    convert_to_root: bool = True    # after every run, its .dat files are converted to .root
+    convert_to_root: bool = False   # after every run, its .dat files are converted to .root (off by default
+                                    # since v1.0.34: the DAQ_YY analysis makes the reduced .root it needs)
     run_folders: bool = True        # every run in a folder of its own: <raw data folder>/runNNNNN/dat (.dat, .conf)
                                     # and runNNNNN/root (.root); off: every run's files in the raw data folder
     build_events: bool = False      # after every run, also NAME_events.root: every card's waveforms per trigger

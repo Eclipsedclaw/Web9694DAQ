@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.34 (2026-12-17)
+
+- Conversion to ROOT after a run is off by default (the user, 2026-12-17): a multi-thread run writes ~37 GB of .dat and the full .root added ~31 GB; the DAQ_YY analysis (`scripts/single_run_analysis.sh`, `combine_run_analysis.sh`) now makes from the .dat the reduced .root files it keeps. *Convert to ROOT after the run* (Run page, Settings) still switches it on. A server whose saved settings (`~/.config/xiaolab_daq_gui/web.json`) hold `convert_to_root: true` keeps converting until it is switched off there
+
 ## v1.0.33 (2026-12-16)
 
 - testDAQ's multi-thread reading (2026-12-16): the setting *reading* on the Configuration page (`multiThread` in testdaq.conf, 1 = a reading thread per card and a writer thread, 0 = the cards in turn; default 1) is written into every configuration and checked (0 or 1, else testDAQ stops); a file without it reads as 1 and gives no note. The simulator prints the reading mode as testDAQ does; testDAQ's `warning: writing is slower than reading` shows as an error line in the log

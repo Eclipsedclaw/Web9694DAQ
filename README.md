@@ -1,6 +1,6 @@
 # XIAOLAB DAQ
 
-A web page for the 8-card AD9694 readout on $YOUR_SERVER. It edits `testdaq.conf`, checks the card links, runs `testDAQ` (from [ad9694daqtrigchain](../ad9694daqtrigchain)), shows the run live, converts the data to ROOT (also with every card per trigger in one file), and runs the [DAQ_YY analysis scripts](../SJTU_TOFmeter/DAQ_YY/scripts) on it. One server runs on $YOUR_SERVER for the whole lab; everyone opens it in their own browser.
+A web page for the 8-card AD9694 readout on $YOUR_SERVER. It edits `testdaq.conf`, checks the card links, runs `testDAQ` (from [ad9694daqtrigchain](../ad9694daqtrigchain)), shows the run live, converts the data to ROOT when asked (off by default since v1.0.34: the DAQ_YY analysis makes the reduced ROOT files it keeps from the `.dat` itself; also with every card per trigger in one file), and runs the [DAQ_YY analysis scripts](../SJTU_TOFmeter/DAQ_YY/scripts) on it. One server runs on $YOUR_SERVER for the whole lab; everyone opens it in their own browser.
 
 **State:** tested with the simulator and the lab's recorded runs (see [tests](tests/README.md)); the real runs are taken by the lab's `testDAQ`, which the server only starts and follows.
 
