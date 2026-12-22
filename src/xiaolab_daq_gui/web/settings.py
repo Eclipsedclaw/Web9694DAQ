@@ -54,6 +54,8 @@ class ServerSettings:
     build_events: bool = False      # after every run, also NAME_events.root: every card's waveforms per trigger
     event_window_ns: int = 1000     # the window of an event (core/eventbuild.py)
     refresh_ms: int = 500           # how often the live view reads the data file (the counters; plots: once a second)
+    finish_read_s: int = 10         # when a run ends, how long the live view may still read the data it has not read
+                                    # (then the next run may start; its counters are marked incomplete; v1.0.35)
     guests: bool = True             # people who are not signed in may view and use the viewer tools
 
     def runs_folder(self) -> str:
@@ -66,7 +68,7 @@ SETTING_KINDS = {"config_file": "file", "testdaq": "file", "raw2root": "file", "
                  "analysis_python": "file", "root_setup": "file", "runs_dir": "folder", "data_dirs": "folders", "use_simulator": "bool",
                  "simulator_options": "text", "convert_to_root": "bool", "run_folders": "bool", "build_events": "bool",
                  "event_window_ns": "int",
-                 "refresh_ms": "int", "guests": "admin"}
+                 "refresh_ms": "int", "finish_read_s": "int", "guests": "admin"}
 # The programs and scripts the service account runs: only admins choose them. An operator who could point testDAQ,
 # raw2root_new, the analysis Python or scripts, or the ROOT setup at a program of their own ran it as the service
 # account, could then give themselves any role, and any guest's analysis job ran it too (A15).
@@ -100,6 +102,8 @@ def coerce(name: str, value, default):
         number = int(number)
         if name == "refresh_ms" and not 100 <= number <= 5000:
             raise ValueError("refresh_ms must be from 100 to 5000")
+        if name == "finish_read_s" and not 0 <= number <= 600:
+            raise ValueError("finish_read_s must be from 0 to 600")
         if name == "event_window_ns" and not 2 <= number <= 1_000_000_000:
             raise ValueError("event_window_ns must be from 2 to 1000000000")
         return number

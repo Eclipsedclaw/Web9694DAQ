@@ -16,6 +16,7 @@ const FIELDS = [
   ["run_folders", T("a folder for every run"), "bool"],
   ["build_events", T("Build events after the run"), "bool"], ["event_window_ns", T("event window (ns)"), "int"],
   ["refresh_ms", T("counters refresh (ms); plots once a second"), "int"],
+  ["finish_read_s", T("reading after a run (s)"), "int"],
 ];
 // what the chooser of a file setting shows first (all files one click away)
 const PROGRAMS = [[T("programs"), (e) => e.exec], ["all", () => true]];
@@ -77,6 +78,7 @@ export function settingsPage(root, app) {
       grid.append(h("span.label", t(label)), h("div.row.nowrap", control(key, kind)));
       if (can && locked(key)) grid.append(h("span.hint.hint-cell", t("admins only: the service account runs this program")));
       if (key === "runs_dir") grid.append(h("span.hint.hint-cell", t("Every run gets a folder here (configuration, testDAQ log, run.json); users' analysis outputs go to users/<name>/.")));
+      if (key === "finish_read_s") grid.append(h("span.hint.hint-cell", t("When a run ends, the live view reads the data it has not read yet for at most this long (0: one more read), then the next run may start. A run's counters it could not finish are marked incomplete; the data files are always complete.")));
       if (key === "simulator_options") grid.append(h("span.hint.hint-cell", t("--short and --missing: share of short and missing waveforms; --fail link:N, fw:N or trigger imitates a failure")));
     }
   }

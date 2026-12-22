@@ -98,6 +98,8 @@ export default {
       const tt = st && st.totals;
       setText(totals, tt ? t("{w} waveforms · {s} short · {m} missing · {p} channels with problems", { w: fmtInt(tt.waveforms), s: fmtInt(tt.short),
                                                                                                      m: fmtInt(tt.missing), p: fmtInt(tt.channels_with_problems) })
+                           + (typeof st.read_percent === "number"      // a run that ended before the live view read all of it
+                             ? " · " + t("counters incomplete: {p} % of the data read", { p: st.read_percent }) : "")
                          : t("No data yet."));
       sourceSeg.set(source);
       fileName.classList.toggle("hidden", source !== "file" || !file);

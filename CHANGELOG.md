@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.35 (2026-12-22)
+
+- A run whose data the live view could not finish reading in time now ends at once, with its live counts marked incomplete (the 70 ADC runs 268-276 of 2026-12-21: 30 min of data each took 50-85 min, because the server read on to the last byte before the next run could start). New setting *reading after a run* (`finish_read_s`, Settings, 10 s by default, 0 to 600) says how long the live view may still read after a run. Such a run's `run.json` has `"waveforms_in_files": null`, `"live_stats_complete": false`, `waveforms_read`, `bytes_read` and `bytes_in_files`; its `NAME.conf` and the Run page say what part of the data was read, and the counters (Progress, Overview) say *counters incomplete*. The data files are complete all the same. A run read to its end shows exactly what it showed before; its `run.json` adds `"live_stats_complete": true`
+
 ## v1.0.34 (2026-12-17)
 
 - Conversion to ROOT after a run is off by default (the user, 2026-12-17): a multi-thread run writes ~37 GB of .dat and the full .root added ~31 GB; the DAQ_YY analysis (`scripts/single_run_analysis.sh`, `combine_run_analysis.sh`) now makes from the .dat the reduced .root files it keeps. *Convert to ROOT after the run* (Run page, Settings) still switches it on. A server whose saved settings (`~/.config/xiaolab_daq_gui/web.json`) hold `convert_to_root: true` keeps converting until it is switched off there

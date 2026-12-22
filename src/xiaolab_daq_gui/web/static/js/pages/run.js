@@ -25,6 +25,9 @@ function fmtRate(v) {
   return v >= 1000 ? fmtCompact(v) : fmtNum(v, v >= 100 ? 0 : v >= 10 ? 1 : 2);
 }
 
+// the part of an ended run's data the live view read, in % rounded down (a part never shows as 100)
+function share(r) { return r.bytes_in_files ? Math.floor((100 * r.bytes_read) / r.bytes_in_files) : 0; }
+
 export function configSummary(app) {
   const c = app.state.config, g = c.config.global, sim = app.state.settings.values.use_simulator;
   const mode = c.trig_modes[String(g.trigmode)] || "?";
@@ -84,6 +87,7 @@ export function runPage(root, app) {
   let boardEls = [];          // the rows of the card table (before the panel: it reports its board at once)
   const waves = wavePanel(app, { onBoard: (id) => markBoard(id) });
   const tiles = h("div.stats.compact");
+  const countNote = h("div.hint.hidden");     // the counters of a run that ended before the live view read all of it
   const cardRows = h("tbody");
   const cardTable = h("table.table.cards-table",
                       h("thead", h("tr", h("th", { title: t("Click a card to see its waveforms. The dot before the address is the card's link: grey not checked, green replies, red no reply") }, t("Card")),
@@ -99,7 +103,7 @@ export function runPage(root, app) {
   const setup = setupView(app);
   const panels = {
     plot: h("div.tab-panel", waves.controls),
-    progress: h("div.tab-panel.stack", h("div.hint", { id: "links-when" }), tiles, h("div.table-wrap", cardTable), plotBox, rootBox),
+    progress: h("div.tab-panel.stack", h("div.hint", { id: "links-when" }), tiles, countNote, h("div.table-wrap", cardTable), plotBox, rootBox),
     setup: h("div.tab-panel", setup.el),
   };
   let tab = ["plot", "progress", "setup"].includes(store("run.tab")) ? store("run.tab") : "progress";
@@ -208,7 +212,12 @@ export function runPage(root, app) {
     clear(result);
     if (last) {
       const how = last.stop_requested ? t("stopped by request") : t("full run time");
-      if (last.phase === "finished") {
+      if (last.phase === "finished" && last.live_stats_complete === false) {    // the live view read only a part
+        const part = { how, p: share(last), n: fmtInt(last.waveforms_read), c: fmtInt(last.events) };
+        result.appendChild(h("div.notice.info", icon("info"), last.display_only
+          ? t("Run finished ({how}): the live view read {p} % of the data before the next run ({n} waveforms so far, none kept; testDAQ's last count: {c}).", part)
+          : t("Run finished ({how}): the live view read {p} % of the data file before the next run ({n} waveforms so far; testDAQ's last count: {c}).", part)));
+      } else if (last.phase === "finished") {
         const counts = { how, n: fmtInt(last.waveforms_in_files), c: fmtInt(last.events) };
         result.appendChild(h("div.notice", icon("check"), last.display_only
           ? t("Run finished ({how}): {n} waveforms shown live, none kept (testDAQ's last count: {c}).", counts)
@@ -264,6 +273,9 @@ export function runPage(root, app) {
 
   function showCounters(shown, active, st) {
     const lag = st && shown && shown.now ? Math.max(0, shown.now - st.time) : 0;    // both are server times
+    const part = Boolean(st) && typeof st.read_percent === "number";
+    setText(countNote, part ? t("counters incomplete: {p} % of the data read", { p: st.read_percent }) : "");
+    countNote.classList.toggle("hidden", !part);
     boardEls.forEach((b) => {
       const c = st && st.boards ? st.boards[String(b.brdID)] : null;
       setText(b.trig, c ? fmtInt(c.triggers) : "—");

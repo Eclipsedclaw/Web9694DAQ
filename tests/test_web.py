@@ -22,7 +22,8 @@ import numpy as np
 from aiohttp.test_utils import TestClient, TestServer
 
 from xiaolab_daq_gui.core.daqconfig import load_config, read_note, save_config
-from xiaolab_daq_gui.core.rawstream import HEADER, index_file, read_samples
+from xiaolab_daq_gui.core.livestats import LiveStats
+from xiaolab_daq_gui.core.rawstream import HEADER, HEADER_SIZE, RawFollower, index_file, parse_records, read_samples
 from xiaolab_daq_gui.core import eventbuild
 from xiaolab_daq_gui.web import runs as runs_module
 from xiaolab_daq_gui.web import sequence as sequence_module
@@ -306,6 +307,7 @@ class RunTests(WebTestCase):
         self.assertEqual((summary["phase"], summary["exit_code"], summary["started_by"]), ("finished", 0, "oper1"))
         dat = summary["data_files"][0]
         self.assertEqual(summary["waveforms_in_files"], len(index_file(dat)))
+        self.assertIs(summary["live_stats_complete"], True)                 # read to its end (v1.0.35)
         # the data file is converted to ROOT after the run, and checked
         await self.wait(lambda: self._converted(dat), 90, "the ROOT conversion")
         root = dat[:-4] + ".root"
@@ -539,6 +541,7 @@ class RestartTests(WebTestCase):
             summary = json.load(f)
         self.assertEqual((summary["phase"], summary["exit_code"]), ("finished", 0))
         self.assertEqual(summary["waveforms_in_files"], len(index_file(summary["data_files"][0])))
+        self.assertIs(summary["live_stats_complete"], True)
         self.assertIn("found a run going after a restart and follows it again",
                       [a["action"] for a in self.station.activity_log])
         await self.client.close()                       # one more restart: the page still shows that run
@@ -594,6 +597,7 @@ class DisplayOnlyTests(WebTestCase):
         self.assertEqual((summary["phase"], summary["display_only"], summary["data_files"], summary["config_files"]),
                          ("finished", True, [], []))
         self.assertEqual(summary["waveforms_in_files"], summary["events"])          # every waveform was shown
+        self.assertIs(summary["live_stats_complete"], True)
         with open(os.path.join(run_dir, "testdaq.log")) as f:
             self.assertGreaterEqual(f.read().count("data file "), 3)               # testDAQ wrote several files
         kept = [q for q in glob.glob(os.path.join(self.root, "**", "*"), recursive=True) if q.endswith((".dat", ".root"))]
@@ -689,6 +693,124 @@ class DisplayOnlyTests(WebTestCase):
         self.client = await self.start_server()
         self.assertFalse(os.path.exists(old))
         self.assertTrue(os.path.exists(outside))
+
+
+class SlowFollower(RawFollower):
+    """A live view slower than testDAQ: round_bytes a read, and 0.1 s for each (as a fast run on a busy server)."""
+    round_bytes = 0
+
+    def __init__(self, path, max_bytes_per_poll=64 << 20, with_samples=True):
+        super().__init__(path, self.round_bytes or max_bytes_per_poll, with_samples)
+
+    def poll(self):
+        time.sleep(0.1)                 # in the polling thread, as a slow read is
+        return super().poll()
+
+
+class FinishTests(WebTestCase):
+    """v1.0.35: when a run ends, the live view reads the rest of its data for finish_read_s at most; a run it could
+    not finish ends all the same, its counts marked incomplete (it read on to the last byte, and the next run waited:
+    the 70 ADC runs of 2026-12-21 took 50-85 min for 30 min of data)."""
+    settings_extra = {"finish_read_s": 1}
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self._follower, runs_module.RawFollower = runs_module.RawFollower, SlowFollower
+        SlowFollower.round_bytes = 2 * (HEADER_SIZE + 2 * self.station.cfg.window_samples)     # two records a read
+
+    async def asyncTearDown(self):
+        runs_module.RawFollower = self._follower
+        await super().asyncTearDown()
+
+    async def ended(self):
+        return not (await self.run_state())["active"]
+
+    @staticmethod
+    def took(run_dir, name):
+        """Seconds from the end of testDAQ (the wrapper's exit file) to the file name of run_dir being written."""
+        return os.path.getmtime(os.path.join(run_dir, name)) - os.path.getmtime(os.path.join(run_dir, "testdaq.exit"))
+
+    async def test_incomplete_finish(self):
+        await self.login("oper1")
+        r = await self.client.post("/api/run/start", json={"note": NOTE}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        run_dir = (await r.json())["run_dir"]
+        await self.wait(self.ended, 60, "the end of the run")
+        with open(os.path.join(run_dir, "run.json")) as f:
+            summary = json.load(f)
+        dat = summary["data_files"][0]
+        self.assertEqual((summary["phase"], summary["exit_code"]), ("finished", 0))
+        self.assertIsNone(summary["waveforms_in_files"])                    # not known
+        self.assertIs(summary["live_stats_complete"], False)
+        self.assertEqual(summary["bytes_in_files"], os.path.getsize(dat))
+        self.assertLess(summary["bytes_read"], summary["bytes_in_files"])
+        self.assertLess(self.took(run_dir, "run.json"), 4)                  # 1 s and a margin; all of it: ~10 s
+        # the counts are those of the records read; the newest triggers are not settled, else the waveforms of
+        # theirs not read yet would count as missing
+        with open(dat, "rb") as f:
+            records, _ = parse_records(f.read(summary["bytes_read"]), 0, False)
+        mine = LiveStats(load_config(os.path.join(run_dir, "testdaq.conf"))[0])
+        for rec in records:
+            mine.add(rec)
+        stats = self.station.runs.live_stats()
+        self.assertEqual(summary["waveforms_read"], len(records))
+        self.assertLess(len(records), len(index_file(dat)))
+        self.assertEqual((stats["totals"]["waveforms"], stats["totals"]["missing"]), (len(records), mine.totals()["missing"]))
+        share = 100 * summary["bytes_read"] // summary["bytes_in_files"]
+        self.assertEqual(stats["read_percent"], share)
+        with open(dat[:-4] + ".conf", encoding="utf-8") as f:              # NAME.conf says it too
+            self.assertIn(f"{len(records)} waveforms in the first {share} % of the run's data (the live view's count is "
+                          "incomplete: it reads for 1 s at most after a run; the data files are complete)", f.read())
+        last = (await self.run_state())["last"]
+        self.assertEqual((last["waveforms_in_files"], last["live_stats_complete"], last["waveforms_read"]),
+                         (None, False, len(records)))
+        info = await (await self.client.get("/api/files/info", params={"path": dat})).json()
+        self.assertEqual(info["waveforms"], len(index_file(dat)))          # the file itself is whole
+
+        # a new server serves the run's record as it is: no total, what was read
+        await self.client.close()
+        self.client = await self.start_server()
+        last = (await self.run_state())["last"]
+        self.assertEqual((last["run_dir"], last["phase"], last["waveforms_in_files"], last["live_stats_complete"]),
+                         (run_dir, "finished", None, False))
+        self.assertEqual([last[k] for k in ("waveforms_read", "bytes_read", "bytes_in_files")],
+                         [summary[k] for k in ("waveforms_read", "bytes_read", "bytes_in_files")])
+        # a record of a version before v1.0.35 (no live_stats_complete) was read to its end
+        old = {k: v for k, v in summary.items() if k not in ("live_stats_complete", "waveforms_read", "bytes_read",
+                                                             "bytes_in_files")}
+        with open(os.path.join(run_dir, "run.json"), "w") as f:
+            json.dump({**old, "waveforms_in_files": 7}, f)
+        await self.client.close()
+        self.client = await self.start_server()
+        last = (await self.run_state())["last"]
+        self.assertEqual((last["waveforms_in_files"], last["live_stats_complete"], "waveforms_read" in last), (7, True, False))
+
+    async def test_sequence_does_not_wait(self):
+        """The next run of a sequence starts a pause after the run before, not once the live view has read all of
+        its data."""
+        self._pause, sequence_module.PAUSE_S = sequence_module.PAUSE_S, 0.3
+        try:
+            await self.login("oper1")
+            r = await self.client.post("/api/sequence/start", json={"kind": "repeat", "count": 2, "duration_s": 4},
+                                       headers=CHANGE)
+            self.assertEqual(r.status, 200, await r.text())
+
+            async def done():
+                s = (await (await self.client.get("/api/state")).json())["sequence"]
+                return s is not None and s["state"] == "finished" and not (await self.run_state())["active"]
+            await self.wait(done, 120, "the end of the sequence")
+            seq = (await (await self.client.get("/api/state")).json())["sequence"]
+        finally:
+            sequence_module.PAUSE_S = self._pause
+        self.assertEqual([r["phase"] for r in seq["runs"]], ["finished", "finished"])
+        first, second = (r["run_dir"] for r in seq["runs"])
+        for run_dir in (first, second):
+            with open(os.path.join(run_dir, "run.json")) as f:
+                summary = json.load(f)
+            self.assertEqual((summary["waveforms_in_files"], summary["live_stats_complete"]), (None, False))
+        # the second run began within 1 s (reading) + 0.3 s (pause) and a margin of the first one's end
+        gap = os.path.getmtime(os.path.join(second, "testdaq.conf")) - os.path.getmtime(os.path.join(first, "testdaq.exit"))
+        self.assertLess(gap, 4)
 
 
 class SequenceTests(WebTestCase):

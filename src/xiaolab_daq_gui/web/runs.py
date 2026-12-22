@@ -91,6 +91,9 @@ class Active:
     display_dir: str = ""                               # a run without the .dat file: where testDAQ's parts go
     display_gone: list = field(default_factory=list)    # its parts deleted so far
     display_cleaned: int = 0                            # how many of them the combined view has forgotten
+    complete: bool = True                               # at the end: the live view read all of the data (v1.0.35)
+    bytes_read: int = 0                                 # at the end: the bytes of the data files it read,
+    bytes_in_files: int = 0                             # of the bytes in them
 
     def path(self, name: str) -> str:
         return os.path.join(self.run_dir, name)
@@ -453,10 +456,13 @@ class RunManager:
             self.station.publish({"type": "log", "lines": new})
             self.publish_state()
 
-    async def _poll_data(self, a: Active, rounds: int = 1) -> bool:
-        """Read what testDAQ wrote since the last time (in a thread: 64 MB per round at most)."""
+    async def _poll_data(self, a: Active, rounds: int = 1, until: float | None = None) -> bool:
+        """Read what testDAQ wrote since the last time (in a thread: 64 MB per round at most); until: no round
+        after the first begins later than this time.monotonic() (the end of a run)."""
         got = False
-        for _ in range(rounds):
+        for i in range(rounds):
+            if i and until is not None and time.monotonic() >= until:
+                break
             records = await asyncio.to_thread(self._poll_followers, a)
             if not records:
                 break
@@ -552,6 +558,39 @@ class RunManager:
                     kept.append((path, rec if rec.samples is not None else replace(rec, samples=read_samples(path, rec))))
             a.recent[chid] = kept
 
+    @staticmethod
+    def _read_share(a: Active) -> tuple[int, int, bool]:
+        """At the end of a run: (bytes of its data files the live view read, bytes in them, True if it read all
+        it would read). A file it does not read further (damaged) or a part skipped and deleted (a run without the
+        .dat file) does not make the count incomplete: those are said in the run's errors. In a thread (L4)."""
+        done = total = 0
+        complete = True
+        for f in a.followers:
+            try:
+                size = os.path.getsize(f.path)
+            except OSError:             # a part deleted, or a file testDAQ named but never wrote
+                size = max(f.bytes_read, f.size or 0)
+            done += min(f.bytes_read, size)
+            total += size
+            if f.bytes_read < size and not (f.damaged or f.finished):
+                complete = False
+        return done, total, complete
+
+    @staticmethod
+    def _share(a: Active) -> str:
+        """The part of the data the live view read, rounded down ("99 %", never "100 %" for a part)."""
+        return f"{100 * a.bytes_read // a.bytes_in_files} %" if a.bytes_in_files else "0 %"
+
+    @staticmethod
+    def _counts(a: Active) -> dict:
+        """The run's waveforms for run.json and the page: the total when the live view read all of the data, else
+        none (null: not known) and what it read (v1.0.35: it read on until the last byte, and the next run waited)."""
+        n = a.stats.totals()["waveforms"]
+        if a.complete:
+            return {"waveforms_in_files": n, "live_stats_complete": True}
+        return {"waveforms_in_files": None, "live_stats_complete": False, "waveforms_read": n,
+                "bytes_read": a.bytes_read, "bytes_in_files": a.bytes_in_files}
+
     def _ended(self, a: Active) -> int | None:
         """testDAQ's exit code once the wrapper has ended, None while it runs."""
         if a.proc is not None:
@@ -570,13 +609,21 @@ class RunManager:
     async def _finish(self, a: Active, code: int) -> None:
         """The run has ended: its last lines and data, its records (NAME.conf, run.json), then the next runs may start.
         Whatever cannot be read or written is said in the run's errors; the run always ends (S10: a run.json that
-        could not be written, on a full disk or a folder that became read-only, left the run 'active' for ever)."""
+        could not be written, on a full disk or a folder that became read-only, left the run 'active' for ever).
+        The data not read yet is read for finish_read_s at most (v1.0.35: every byte, and a run that wrote faster
+        than the live view reads kept the next run waiting for minutes); the rest is not counted, and the run's
+        counts say so (run.json: waveforms_in_files null, live_stats_complete false)."""
         try:
             self._read_log(a, final=True)
-            while await self._poll_data(a, rounds=50):     # every byte that is left
+            until = time.monotonic() + self.station.settings.finish_read_s
+            while await self._poll_data(a, rounds=50, until=until) and time.monotonic() < until:
                 pass
         except (OSError, ValueError) as err:
             a.problems.append(f"could not read the end of the run: {err}")
+        try:
+            a.bytes_read, a.bytes_in_files, a.complete = await asyncio.to_thread(self._read_share, a)
+        except Exception as err:        # the run ends all the same
+            a.problems.append(f"could not measure how much of the data the live view read: {err!r}")
         for f in a.followers:
             f.close()
         if a.display_dir:               # shown only: the newest samples stay in memory, the parts are deleted
@@ -591,7 +638,8 @@ class RunManager:
             a.log_file.close()
         except OSError:
             pass
-        a.stats.finish()
+        if a.complete:                  # the newest triggers counted too; not with the rest unread, where their
+            a.stats.finish()            # waveforms are: those would count as missing
         state = a.parser.finish(code if code >= 0 else 1)
         state.exit_code = None if code == UNKNOWN_EXIT else code
         if code == UNKNOWN_EXIT:
@@ -604,8 +652,12 @@ class RunManager:
                 ended_at = min(ended_at, os.path.getmtime(a.path("testdaq.exit")))
             except OSError:
                 pass
+        n = a.stats.totals()["waveforms"]
+        count = (f", {n} waveforms in the run's data files" if a.complete else
+                 f", {n} waveforms in the first {self._share(a)} of the run's data (the live view's count is incomplete: "
+                 f"it reads for {self.station.settings.finish_read_s} s at most after a run; the data files are complete)")
         end = f"ended {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(ended_at))}: {state.phase}" + (
-            f", {a.stats.totals()['waveforms']} waveforms in the run's data files" if state.phase == "finished" else "")
+            count if state.phase == "finished" else "")
         for data_path in list(a.side_confs):
             self._write_side_conf(a, data_path, end)
         summary = {"run_folder": a.run_dir, "gui_version": __version__, "command": a.command, "note": a.note,
@@ -615,8 +667,7 @@ class RunManager:
                    "stopped_by": a.stopped_by or None, "killed_by": a.killed_by or None, "simulator": a.simulator,
                    "exit_code": state.exit_code, "phase": state.phase, "stop_requested": state.stop_requested,
                    "data_files": [] if a.display_dir else state.data_files, "display_only": bool(a.display_dir),
-                   "events": state.events,
-                   "waveforms_in_files": a.stats.totals()["waveforms"], "errors": state.errors + a.problems,
+                   "events": state.events, **self._counts(a), "errors": state.errors + a.problems,
                    **{k: v for k, v in a.extra.items() if k == "sequence"}}
         try:
             write_atomic(a.path("run.json"), json.dumps(summary, indent=2) + "\n", private=False)
@@ -696,6 +747,8 @@ class RunManager:
         except (ValueError, OverflowError):             # an odd record: no start time, but the server starts (L10)
             started = None
         files = [{"path": p, "size": os.path.getsize(p) if os.path.exists(p) else None} for p in s.get("data_files", [])]
+        part = s.get("live_stats_complete") is False        # v1.0.35: the live view read only a part of the data
+        counts = {k: s.get(k) for k in ("waveforms_read", "bytes_read", "bytes_in_files")} if part else {}
         # the cards' states are not kept; after a restart each card of the run is "closed" (P1: none were shown)
         boards = [{"index": i, "brdID": b.brdID, "address": b.address, "master": i == 0, "state": "closed",
                    "message": "", "fw": ""} for i, b in enumerate(cfg.boards)]
@@ -707,7 +760,8 @@ class RunManager:
                      "data_files": files, "write_raw": bool(files), "display_only": bool(s.get("display_only")),
                      "stop_requested": s.get("stop_requested", False),
                      "stopped_by": s.get("stopped_by"), "killed_by": s.get("killed_by"), "exit_code": s.get("exit_code"),
-                     "waveforms_in_files": s.get("waveforms_in_files", 0), "errors": s.get("errors", []),
+                     "waveforms_in_files": s.get("waveforms_in_files", 0), "live_stats_complete": not part, **counts,
+                     "errors": s.get("errors", []),
                      "bandwidth_series": [], "from_record": True}
         self.last_cfg = cfg
 
@@ -776,8 +830,7 @@ class RunManager:
                "cards": cards_of(a.cfg)}
         if final:
             out.update(exit_code=s.exit_code, stop_requested=s.stop_requested, killed_by=a.killed_by,
-                       waveforms_in_files=a.stats.totals()["waveforms"], ended=time.time(),
-                       bandwidth_series=a.bandwidth)
+                       **self._counts(a), ended=time.time(), bandwidth_series=a.bandwidth)
         return out
 
     def snapshot(self, full: bool = False) -> dict:
@@ -803,7 +856,8 @@ class RunManager:
         a = a or self.active
         if a is None:
             return self._last_stats
-        view = stats_view(a.stats, live=True, source="live", run_dir=a.run_dir, seq=self.stats_seq)
+        part = {} if a.complete else {"read_percent": 100 * a.bytes_read // a.bytes_in_files if a.bytes_in_files else 0}
+        view = stats_view(a.stats, live=True, source="live", run_dir=a.run_dir, seq=self.stats_seq, **part)
         self._last_stats = view
         return view
 
