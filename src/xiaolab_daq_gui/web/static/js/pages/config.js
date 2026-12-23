@@ -541,7 +541,11 @@ export function configPage(root, app) {
 
   async function openFile() {
     if (!(await discardOk())) return;
-    const p = await choosePath({ title: t("Open testDAQ configuration"), want: "file", filters: CONF_FILES, start: app.state.config.path });
+    // in the folder of the configuration files (Settings), with the file loaded chosen when it is in there;
+    // without that folder, in the folder of the file loaded (v1.0.37)
+    const c = app.state.config.path || "", dir = (app.state.settings.values.conf_dir || "").trim().replace(/(.)\/+$/, "$1");
+    const start = dir && c.slice(0, c.lastIndexOf("/")) !== dir ? dir : c;
+    const p = await choosePath({ title: t("Open testDAQ configuration"), want: "file", filters: CONF_FILES, start });
     if (!p) return;
     try { adopt(await post("/api/config/open", { path: p })); } catch (err) { fail(err); }
   }

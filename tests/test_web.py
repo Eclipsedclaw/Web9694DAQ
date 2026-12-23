@@ -31,7 +31,7 @@ from xiaolab_daq_gui.web.accounts import AccountError, Accounts, check_password,
 from xiaolab_daq_gui.web import files as files_module
 from xiaolab_daq_gui.web import converter as converter_module
 from xiaolab_daq_gui.web.files import DataFiles, RunRecords, envelope, measure, reference_lines
-from xiaolab_daq_gui.web.settings import PROJECT, ServerSettings, save_settings
+from xiaolab_daq_gui.web.settings import PROJECT, ServerSettings, load_settings, save_settings
 from xiaolab_daq_gui.web.station import Station, default_config
 
 TMP = os.environ.get("XIAOLAB_DAQ_TEST_TMP", os.path.join(os.path.dirname(__file__), "..", ".test_tmp"))
@@ -256,6 +256,27 @@ class RoleTests(WebTestCase):
         self.assertGreater(time.monotonic() - t0, 3.4)                     # 0.5 + 1 + 2 s, one after the other
         r = await c.post("/api/login", json={"name": "view1", "password": PASSWORD}, headers=CHANGE)
         self.assertEqual(r.status, 200)
+
+
+class ConfFolderTests(WebTestCase):
+    async def test_conf_dir_setting(self):
+        """v1.0.37: the folder that Open… of the Configuration page starts in is a setting the operators change; empty
+        by default (the folder of the configuration loaded, as before)."""
+        c = self.client
+        self.assertEqual((await (await c.get("/api/settings")).json())["values"]["conf_dir"], "")
+        folder = os.path.join(self.root, "configs")
+        os.makedirs(folder)
+        await self.login("view1")
+        r = await c.put("/api/settings", json={"changes": {"conf_dir": folder}}, headers=CHANGE)
+        self.assertEqual(r.status, 403)                                    # viewers do not change settings
+        await self.login("oper1")
+        r = await c.put("/api/settings", json={"changes": {"conf_dir": ["a", "b"]}}, headers=CHANGE)
+        self.assertEqual(r.status, 400)                                    # one folder, as text
+        r = await c.put("/api/settings", json={"changes": {"conf_dir": folder}}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        payload = await r.json()
+        self.assertEqual((payload["values"]["conf_dir"], payload["kinds"]["conf_dir"]), (folder, "folder"))
+        self.assertEqual(load_settings().conf_dir, folder)                 # kept for the next start
 
 
 class RunTests(WebTestCase):

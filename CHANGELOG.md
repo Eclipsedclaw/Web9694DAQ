@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.37 (2026-12-23)
+
+- **Open…** on the Configuration page starts in the folder of the configuration files (the user, 2026-12-23): a new setting, *folder of the configuration files* (`conf_dir`, Settings, operators change it), with the file loaded chosen when it is in there. Empty (the default) keeps the old start, the folder of the configuration loaded; so does a folder that is not there or that the server may not read. **Save as…** still starts at the file loaded
+
 ## v1.0.36 (2026-12-23)
 
 - *Write the .dat file* moved from the Configuration page (*raw file*) to the run bar of the Run page, beside *Convert to ROOT after the run* and *Build events* (the user, 2026-12-23); the three switches stay together on the right of the run bar and go to its next line together when it is narrow. It is still `writeRawFile` of the configuration of the next run: the switch sends the configuration with only that setting changed (once more onto someone else's newer edit), **Save** on the Configuration page writes it into the file, and a run or sequence going keeps its own (a change during one says so). The raw data folder stays on the Configuration page, whose hint points to the switch

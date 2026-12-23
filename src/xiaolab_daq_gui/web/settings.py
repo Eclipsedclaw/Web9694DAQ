@@ -38,6 +38,8 @@ def state_dir() -> Path:
 @dataclass
 class ServerSettings:
     config_file: str = str(DAQ_BUILD / "testdaq.conf")     # loaded when the server starts
+    conf_dir: str = ""              # the folder of the configuration files: Open… of the Configuration page starts
+                                    # there (v1.0.37); empty: in the folder of the configuration loaded
     testdaq: str = str(DAQ_BUILD / "testDAQ")
     use_simulator: bool = False
     simulator_options: str = "--short 0.05 --missing 0.01"
@@ -64,7 +66,7 @@ class ServerSettings:
 
 
 # what each setting is, for the Settings page; "admin": only admins may change it
-SETTING_KINDS = {"config_file": "file", "testdaq": "file", "raw2root": "file", "scripts_dir": "folder",
+SETTING_KINDS = {"config_file": "file", "conf_dir": "folder", "testdaq": "file", "raw2root": "file", "scripts_dir": "folder",
                  "analysis_python": "file", "root_setup": "file", "runs_dir": "folder", "data_dirs": "folders", "use_simulator": "bool",
                  "simulator_options": "text", "convert_to_root": "bool", "run_folders": "bool", "build_events": "bool",
                  "event_window_ns": "int",

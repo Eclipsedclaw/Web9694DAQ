@@ -5,7 +5,8 @@ import { T, t } from "../i18n.js";
 import { CONF_FILES, chip, choosePath, clear, clearLayout, confirmDialog, fail, h, icon, roleChip, segmented, store, toast, toggle } from "../ui.js";
 
 const FIELDS = [
-  ["config_file", T("testdaq.conf loaded at start"), "file"], ["testdaq", T("testDAQ program"), "file"],
+  ["config_file", T("testdaq.conf loaded at start"), "file"],
+  ["conf_dir", T("folder of the configuration files (Open… starts there)"), "folder"], ["testdaq", T("testDAQ program"), "file"],
   ["raw2root", T("raw2root_new program"), "file"], ["scripts_dir", T("folder of analyze_baseline.py and plot_waveforms.py"), "folder"],
   ["analysis_python", T("Python with ROOT, for the analysis scripts"), "file"],
   ["root_setup", T("ROOT setup (thisroot.sh), loaded before the analysis scripts"), "file"],
@@ -60,7 +61,8 @@ export function settingsPage(root, app) {
     const el = h("input.input", { value: String(v ?? ""), disabled: !can, type: kind === "int" ? "number" : "text",
                                   style: kind === "int" ? "width:120px" : "width:min(640px,100%)",
                                   oninput: () => mark(kind === "int" ? Number(el.value) : el.value),
-                                  placeholder: key === "runs_dir" ? t("empty = {path}", { path: app.state.settings.runs_folder }) : "" });
+                                  placeholder: key === "runs_dir" ? t("empty = {path}", { path: app.state.settings.runs_folder })
+                                    : key === "conf_dir" ? t("empty = the folder of the configuration loaded") : "" });
     if (kind !== "int" && kind !== "text") el.classList.add("mono");
     if (kind !== "file" && kind !== "folder") return el;
     const pick = h("button.btn.btn-sm", { type: "button", disabled: !can, onclick: async () => {
