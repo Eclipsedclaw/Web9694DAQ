@@ -70,6 +70,13 @@ export function runPage(root, app) {
     try { await put("/api/settings", { changes: { build_events: on } }); } catch (err) { fail(err); build.input.checked = !on; }
   }, { disabled: !app.can("control") });
   build.title = t("When the run ends, also NAME_events.root next to each .root file: the waveforms of every card grouped by trigger time tag, one entry per trigger (window: Settings)");
+  // the .dat file on or off: writeRawFile of the configuration of the next run, as on the Configuration page before
+  // (Save there writes it into the file); a run or sequence going keeps its own. The changes go in click order.
+  const rawOn = () => Boolean(app.state.config.config.global.writeRawFile);
+  let rawGoing = Promise.resolve();
+  const raw = toggle(t("Write the .dat file"), rawOn(), (on) => { rawGoing = rawGoing.then(() => setRaw(on)); },
+                     { disabled: !app.can("control") });
+  raw.title = `${t("On: the waveforms go to run#####_file####_DATE_TIME.dat in the raw data folder, a new file every 2 GiB. Off: nothing is kept, but the Run page still shows the waveforms live: testDAQ writes them into a folder of the web server's own, which deletes each file once read and the rest when the run ends.")} ${t("Part of the configuration of the next run (Save on the Configuration page writes it into the file; the raw data folder is set there too); a run or sequence going keeps its own.")}`;
   const phase = h("span.run-phase");
   const who = h("span.text2.small");
   const timeText = h("span.num.text2");
@@ -80,7 +87,8 @@ export function runPage(root, app) {
                      app.can("control") ? h("a.small", { href: "#config", title: t("The note is on the Configuration page") }, t("edit")) : null);
   page.appendChild(h("div.card.run-bar",
     h("div.card-body.stack",
-      h("div.row", linksBtn, h("span.sep"), startBtn, seqBtn, stopBtn, killBtn, h("span.sep"), phase, who, h("span.spacer"), timeText, convert, build),
+      h("div.row", linksBtn, h("span.sep"), startBtn, seqBtn, stopBtn, killBtn, h("span.sep"), phase, who, h("span.spacer"), timeText,
+            h("span.row", { style: "margin-left:auto" }, raw, convert, build)),     // the switches wrap together, on the right
       bar, noteLine, seqLine, result)));
 
   // ---- waveforms | progress and output ----
@@ -373,6 +381,32 @@ export function runPage(root, app) {
     try { await post("/api/run/stop"); } catch (err) { fail(err); }
   }
 
+  // the whole configuration with only writeRawFile changed, sent with the version it started from; one made on an
+  // older version (someone else's edit meanwhile, a 409) goes once more onto the server's copy of now
+  async function setRaw(on) {
+    let c = app.state.config;
+    for (let k = 0; k < 2 && Boolean(c.config.global.writeRawFile) !== on; k++) {
+      const config = { ...c.config, global: { ...c.config.global, writeRawFile: on ? 1 : 0 } };
+      try {
+        const P = await put("/api/config", { config, base: c.version });
+        if (!(P.version < app.state.config.version)) app.state.config = P;       // unless a newer one came meanwhile
+        const r = app.state.run, seq = app.state.sequence;
+        if ((r && r.active) || (seq && seq.state === "running")) toast(t("Changed for the next run: a run or sequence going keeps its own setting"), "ok");
+        break;
+      } catch (err) {
+        if (k === 0 && err.status === 409 && err.data && err.data.conflict && err.data.current) {
+          c = err.data.current;
+          if (!(c.version < app.state.config.version)) app.state.config = c;
+          continue;
+        }
+        fail(err);
+        break;
+      }
+    }
+    raw.input.checked = rawOn();
+    setText(summary, configSummary(app));
+  }
+
   // ---- run sequences ----
   // the line under the run bar: the sequence going (or the last one, for an hour after it ended)
   function showSequence(seq) {
@@ -536,6 +570,7 @@ export function runPage(root, app) {
       else if (type === "root" || type === "root_done") showRoot();
       else if (type === "config" || type === "settings") {
         setText(summary, configSummary(app));
+        raw.input.checked = rawOn();
         convert.input.checked = app.state.settings.values.convert_to_root;
         build.input.checked = app.state.settings.values.build_events;
       }

@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.36 (2026-12-23)
+
+- *Write the .dat file* moved from the Configuration page (*raw file*) to the run bar of the Run page, beside *Convert to ROOT after the run* and *Build events* (the user, 2026-12-23); the three switches stay together on the right of the run bar and go to its next line together when it is narrow. It is still `writeRawFile` of the configuration of the next run: the switch sends the configuration with only that setting changed (once more onto someone else's newer edit), **Save** on the Configuration page writes it into the file, and a run or sequence going keeps its own (a change during one says so). The raw data folder stays on the Configuration page, whose hint points to the switch
+
 ## v1.0.35 (2026-12-22)
 
 - A run whose data the live view could not finish reading in time now ends at once, with its live counts marked incomplete (the 70 ADC runs 268-276 of 2026-12-21: 30 min of data each took 50-85 min, because the server read on to the last byte before the next run could start). New setting *reading after a run* (`finish_read_s`, Settings, 10 s by default, 0 to 600) says how long the live view may still read after a run. Such a run's `run.json` has `"waveforms_in_files": null`, `"live_stats_complete": false`, `waveforms_read`, `bytes_read` and `bytes_in_files`; its `NAME.conf` and the Run page say what part of the data was read, and the counters (Progress, Overview) say *counters incomplete*. The data files are complete all the same. A run read to its end shows exactly what it showed before; its `run.json` adds `"live_stats_complete": true`

@@ -33,7 +33,7 @@ Then open **http://localhost:8765** (VS Code Remote-SSH: add port 8765 on the **
 
 1. **Configuration**: the trigger and start mode, the record window, the raw data folder, whether testDAQ reads every card in a thread of its own (*reading*, on by default), and each card (in chain order, the first is the trigger master) with its channels, pulse directions and thresholds. Write a **Note** about the runs. Edits are kept on the server for the next run; **Save** writes them into the file.
 2. **Run** → **Check links**: each card's dot turns green.
-3. **Start run** (the note can be edited once more), or **Sequence…** for several runs one after the other (repeats, or a scan of the thresholds or the record window).
+3. **Start run** (the note can be edited once more; the switches beside it: **Write the .dat file**, off = shown live only, **Convert to ROOT after the run**, **Build events**), or **Sequence…** for several runs one after the other (repeats, or a scan of the thresholds or the record window).
 4. Watch it: the waveforms on the left; the tabs **Plot** (what the plots show), **Progress** (each card's state, triggers, rates) and **Setup** (the cards and their cables). **Stop** ends it cleanly.
 5. The data: a folder for every run in the raw data folder, `run#####/dat/run#####_file####_DATE_TIME.dat` (a new file every 2 GiB, each with its `.conf`), and after the run `run#####/root/` with a `.root` for every `.dat` (and `_events.root`, every card per trigger, when **Build events** is on). Open them on the Run page (**Source: File**) or in **Tools**.
 
@@ -44,7 +44,7 @@ Then open **http://localhost:8765** (VS Code Remote-SSH: add port 8765 on the **
 | Page | Use it to |
 |---|---|
 | **Run** | check the links, start and stop runs and sequences; the waveforms of one card (or channels of several cards in one plot), live or from a file, with FFT, histograms, means, zoom and measurements; each card's progress; the setup drawn from the configuration |
-| **Configuration** | every setting of `testdaq.conf` with its range and what it does, and a check of what testDAQ would refuse |
+| **Configuration** | every setting of `testdaq.conf` (but whether the .dat file is written: Run page) with its range and what it does, and a check of what testDAQ would refuse |
 | **Tools** | an overview of all channels, the timestamps of a file, a data file (ROOT, every card per trigger, text export, analysis scripts), the ROOT conversions, jobs and your outputs |
 | **Settings** | the server's settings (programs, folders, simulator, ROOT and events after the run) and this browser's theme, language (English, 中文) and layout |
 | **Users** | (admins) the accounts and the activity log |
