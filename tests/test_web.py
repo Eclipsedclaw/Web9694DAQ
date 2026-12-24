@@ -278,6 +278,39 @@ class ConfFolderTests(WebTestCase):
         self.assertEqual((payload["values"]["conf_dir"], payload["kinds"]["conf_dir"]), (folder, "folder"))
         self.assertEqual(load_settings().conf_dir, folder)                 # kept for the next start
 
+    async def test_save_target_check(self):
+        """v1.0.38: Save as… starts next to the file loaded only when Save may write it; the page asks the server,
+        which uses Save's own checks and the service account's write permission."""
+        c = self.client
+        await self.login("view1")
+        self.assertEqual((await c.get("/api/config/target")).status, 403)       # operators save
+        await self.login("oper1")
+
+        async def check(path=None):
+            r = await c.get("/api/config/target", params={"path": path} if path else None)
+            self.assertEqual(r.status, 200, await r.text())
+            return await r.json()
+
+        self.assertEqual(await check(), {"ok": True, "why": None})              # the file loaded (test.conf)
+        self.assertTrue((await check(os.path.join(self.root, "new.conf")))["ok"])     # a new file in a folder it may write
+        record = os.path.join(self.root, "runs", "run00001", "testdaq.conf")  # a run's record
+        os.makedirs(os.path.dirname(record))
+        shutil.copy(self.conf, record)
+        data = os.path.join(self.root, "raw", "run00002.conf")                 # NAME.conf next to its data file
+        shutil.copy(self.conf, data)
+        open(os.path.join(self.root, "raw", "run00002.dat"), "wb").close()
+        cases = [(record, "record of a run"), (data, "record of a data file"), (os.path.join(self.root, "x.txt"), "NAME.conf"),
+                 (os.path.join(self.root, "nothere", "x.conf"), "may not write")]
+        if os.geteuid() != 0:                                                   # root may write anything
+            locked = os.path.join(self.root, "locked.conf")
+            shutil.copy(self.conf, locked)
+            os.chmod(locked, 0o444)
+            cases.append((locked, "may not write"))
+        for path, why in cases:
+            got = await check(path)
+            self.assertFalse(got["ok"], path)
+            self.assertIn(why, got["why"], path)
+
 
 class RunTests(WebTestCase):
     convert_to_root = True

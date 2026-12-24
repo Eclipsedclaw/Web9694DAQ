@@ -546,6 +546,13 @@ async def config_save(request):
 
 
 @api("operator")
+async def config_target(request):
+    """Whether Save may write the configuration into ?path= (the file loaded by default): {ok, why} (v1.0.38)."""
+    st: Station = request.app["station"]
+    return await asyncio.to_thread(st.save_check, request.query.get("path", "").strip() or None)
+
+
+@api("operator")
 async def config_open(request):
     st: Station = request.app["station"]
     data = await body(request)
@@ -858,6 +865,7 @@ def create_app(station: Station | None = None) -> web.Application:
     r.add_post("/api/config/save", config_save)
     r.add_post("/api/config/open", config_open)
     r.add_post("/api/config/reload", config_reload)
+    r.add_get("/api/config/target", config_target)
     r.add_get("/api/settings", get_settings)
     r.add_put("/api/settings", put_settings)
     r.add_get("/api/browse", browse_folder)

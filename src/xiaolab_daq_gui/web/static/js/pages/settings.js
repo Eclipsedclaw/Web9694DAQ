@@ -62,7 +62,7 @@ export function settingsPage(root, app) {
                                   style: kind === "int" ? "width:120px" : "width:min(640px,100%)",
                                   oninput: () => mark(kind === "int" ? Number(el.value) : el.value),
                                   placeholder: key === "runs_dir" ? t("empty = {path}", { path: app.state.settings.runs_folder })
-                                    : key === "conf_dir" ? t("empty = the folder of the configuration loaded") : "" });
+                                    : key === "conf_dir" ? t("empty = {path}", { path: "/" }) : "" });
     if (kind !== "int" && kind !== "text") el.classList.add("mono");
     if (kind !== "file" && kind !== "folder") return el;
     const pick = h("button.btn.btn-sm", { type: "button", disabled: !can, onclick: async () => {

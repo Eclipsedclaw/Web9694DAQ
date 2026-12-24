@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.38 (2026-12-24)
+
+- **Open…** on the Configuration page starts at / when the *folder of the configuration files* (Settings) is not set or not there; it started in the folder of the configuration loaded (the user, 2026-12-24). **Save as…** starts next to the file loaded only when **Save** may write it; when Save would refuse it (a run's record `testdaq.conf` in the save folder, a `NAME.conf` next to its `NAME.dat` or `NAME.root`, a file or folder the server may not write), it starts in the folder of the configuration files, or at /. The page asks the server, with Save's own checks (`GET /api/config/target`)
+
 ## v1.0.37 (2026-12-23)
 
 - **Open…** on the Configuration page starts in the folder of the configuration files (the user, 2026-12-23): a new setting, *folder of the configuration files* (`conf_dir`, Settings, operators change it), with the file loaded chosen when it is in there. Empty (the default) keeps the old start, the folder of the configuration loaded; so does a folder that is not there or that the server may not read. **Save as…** still starts at the file loaded

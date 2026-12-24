@@ -302,6 +302,22 @@ class Station:
             raise ConfigError(f"{path} is not a file")
         return path
 
+    def save_check(self, path: str | None = None) -> dict:
+        """Whether Save may write the configuration into path (the file loaded by default): save_target's rules, and a
+        file (for a new one: its folder) the service account may write. Save as… starts next to the file loaded when
+        it may, else in the folder of the configuration files (v1.0.38)."""
+        path = path or self.cfg_path
+        if not path:
+            return {"ok": False, "why": "no configuration file"}
+        try:
+            real = os.path.realpath(self.save_target(path))
+        except ConfigError as err:
+            return {"ok": False, "why": str(err)}
+        there = real if os.path.exists(real) else os.path.dirname(real)
+        if not os.access(there, os.W_OK):
+            return {"ok": False, "why": f"the server may not write {there}"}
+        return {"ok": True, "why": None}
+
     def save_config(self, path: str | None, user: str) -> str:
         if not (path or self.cfg_path):
             raise ConfigError("give a file name to save the configuration in")

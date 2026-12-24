@@ -356,9 +356,10 @@ export async function chooseFile({ title, want = "file", kinds = ["root", "dat"]
 // want: "file" (one that exists), "folder", or "save" (a file name in a folder: new, or one that is replaced
 // after a second Save). filters: [[label, (entry) => bool], ...] for the files shown, the first at the start.
 // start: where to begin (a file's path opens its folder with the file chosen); name: the name a save starts
-// with. The path can also be typed or pasted; Enter goes there. Resolves to the path, or null.
+// with; fallback: where to begin when start is not there (default: the server's choice). The path can also be
+// typed or pasted; Enter goes there. Resolves to the path, or null.
 export const CONF_FILES = [[".conf", (e) => e.name.toLowerCase().endsWith(".conf")], ["all", () => true]];
-export function choosePath({ title, want = "file", filters = null, start = "", name = "", okLabel } = {}) {
+export function choosePath({ title, want = "file", filters = null, start = "", name = "", okLabel, fallback = "" } = {}) {
   let folder = "", entries = [], more = 0, parent = null, hidden = store("browse.hidden") === "1", filter = 0;
   let replace = null;                       // save: the existing file that a second Save replaces
   let finish = () => {};
@@ -480,6 +481,6 @@ export function choosePath({ title, want = "file", filters = null, start = "", n
     onOpen: (_m, done) => { finish = done; pathInput.focus(); },
   });
   if (want === "save" && name) pathInput.value = name;
-  load(start || "", { quiet: true }).then((d) => { if (!d) load(""); });      // a start that is gone: the default
+  load(start || "", { quiet: true }).then((d) => { if (!d) load(fallback); });      // a start that is gone: the fallback
   return result;
 }

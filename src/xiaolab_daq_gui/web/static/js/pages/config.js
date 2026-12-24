@@ -1,7 +1,7 @@
 // Configuration page: every setting of testdaq.conf with its range, for the global part and each board.
 // Operators edit (the server keeps the configuration of the next run, and every page sees the edits);
 // viewers see the same form, read-only. The check list stays in view below the divider.
-import { post, put } from "../api.js";
+import { get, post, put } from "../api.js";
 import { T, t } from "../i18n.js";
 import { CONF_FILES, basename, chip, choosePath, clear, confirmDialog, dialog, fail, fmtInt, fmtNum, h, icon, segmented, setText, splitter,
          store, toast, toggle } from "../ui.js";
@@ -539,13 +539,16 @@ export function configPage(root, app) {
     return true;
   }
 
+  // the folder of the configuration files (Settings), without a "/" at its end; "" when it is not set
+  const confDir = () => (app.state.settings.values.conf_dir || "").trim().replace(/(.)\/+$/, "$1");
+
   async function openFile() {
     if (!(await discardOk())) return;
     // in the folder of the configuration files (Settings), with the file loaded chosen when it is in there;
-    // without that folder, in the folder of the file loaded (v1.0.37)
-    const c = app.state.config.path || "", dir = (app.state.settings.values.conf_dir || "").trim().replace(/(.)\/+$/, "$1");
-    const start = dir && c.slice(0, c.lastIndexOf("/")) !== dir ? dir : c;
-    const p = await choosePath({ title: t("Open testDAQ configuration"), want: "file", filters: CONF_FILES, start });
+    // without that folder (not set, or not there), at / (v1.0.38)
+    const c = app.state.config.path || "", dir = confDir();
+    const start = !dir ? "/" : c.slice(0, c.lastIndexOf("/")) === dir ? c : dir;
+    const p = await choosePath({ title: t("Open testDAQ configuration"), want: "file", filters: CONF_FILES, start, fallback: "/" });
     if (!p) return;
     try { adopt(await post("/api/config/open", { path: p })); } catch (err) { fail(err); }
   }
@@ -563,7 +566,12 @@ export function configPage(root, app) {
 
   async function saveAs() {
     const c = app.state.config;
-    const p = await choosePath({ title: t("Save testDAQ configuration"), want: "save", filters: CONF_FILES, start: c.path,
+    // next to the file loaded when Save may write it (the server's own checks); else (a run's record, a NAME.conf
+    // next to its data file, a file the server may not write) in the folder of the configuration files, or at /
+    // (v1.0.38). A server that cannot say: next to the file loaded, as before.
+    const ok = Boolean(c.path) && (await get("/api/config/target", { path: c.path }).then((r) => r.ok, () => true));
+    const p = await choosePath({ title: t("Save testDAQ configuration"), want: "save", filters: CONF_FILES,
+                                 start: ok ? c.path : confDir() || "/", fallback: "/",
                                  name: c.path ? basename(c.path) : "testdaq.conf" });
     if (p) await save(p);
   }
