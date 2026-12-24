@@ -9,9 +9,11 @@
 // × on a plot closes it: its channel leaves the channels shown and the server is no longer asked for it. Close file
 // lets go of the file: the plots show nothing until Live or another file is chosen, and the server closes it.
 // The scope tools (as in Vx27webDAQ, after WaveDump2): Plot Waveforms, FFT (the mean power of the newest N records)
-// or Histogram (the sample values of the records so far), the mean of the newest 4/16/64 waveforms, the y axis in
-// ADC or mV from the baseline; for these the server sends every sample and the page works them out (dsp.js).
-// Pause keeps the newest record of each channel shown, every sample: zoom, the wheel and Measure work on that copy.
+// or Histogram (the sample values of the records), the mean of the newest 4/16/64 waveforms, the y axis in ADC or
+// mV from the baseline. Live, the server makes them from the records of the newest second, anew every second
+// (v1.0.39); for a file it sends every sample and the page works them out over the triggers shown (dsp.js).
+// Pause keeps what is shown, every sample: zoom, the wheel and Measure work on that copy. Live, the line under the
+// subtitle says how old the newest trigger shown is.
 import { get, post } from "./api.js";
 import { T, t } from "./i18n.js";
 import { ADC_MAX, MV_PER_ADC, SAMPLE_NS, WavePlot, XYPlot, fmtTime } from "./plots.js";
@@ -25,8 +27,9 @@ const CHANNELS = 8;
 const PLOTS = [["wave", T("Waveforms")], ["fft", T("FFT")], ["hist", T("Histogram")]];
 const AVERAGES = [1, 4, 16, 64];
 const BASELINE_N = 20;          // a waveform's baseline: the mean of its first 20 samples (as the server's)
-const LIVE_PLOT_MS = 1000;      // live, the plots take the newest records once a second, whatever the refresh setting
-                                // (no eye follows faster; the records in between are counted, not plotted)
+const LIVE_PLOT_MS = 1000;      // live, the plots show the newest second once a second, whatever the refresh setting
+                                // (no eye follows faster): its newest record, or the means, FFT, histograms of its records
+const AGE_WARN_S = 5;           // live: data shown older than this lag behind the run (testDAQ writes within ~1 s)
 
 function loadJSON(key, fallback) {
   try { return { ...fallback, ...(JSON.parse(store(key) || "null") || {}) }; } catch (e) { return { ...fallback }; }
@@ -41,6 +44,7 @@ export function wavePanel(app, { onBoard } = {}) {
   const panel = h("section.wave-panel", { "aria-label": t("Waveforms") });       // the plots (the main part of the page)
   const controls = h("div.plot-controls", { "aria-label": t("Plot controls") });  // their controls (the Plot tab)
   const sub = h("div.wave-sub");
+  const ageLine = h("div.wave-sub.num.hidden", { title: t("How old the newest trigger on these plots is: the server puts the board's trigger times on the clock by when the run's data file was opened, and half the time this page waited for the answer is added") });
 
   // ---- what to show ----
   // "file" and no file: after Close file, no plot until Live or another file is chosen (also after a reload)
@@ -107,7 +111,7 @@ export function wavePanel(app, { onBoard } = {}) {
   const resetBtn = h("button.btn.btn-sm", { type: "button", onclick: () => { resetZoom(); load(true); },
                                             title: t("Every plot back to the whole waveform and the ADC range chosen here") }, icon("reset"), t("Reset zoom"));
   const plotSeg = segmented(PLOTS.map(([k, v]) => [k, t(v)]), plotMode, (v) => setPlot(v), { label: t("Plot") });
-  plotSeg.title = t("Waveforms; FFT: the spectrum of each waveform (its mean taken off, a Hann window) in dB of full scale; Histogram: how often each ADC value came, over the records so far");
+  plotSeg.title = t("Waveforms; FFT: the spectrum of each waveform (its mean taken off, a Hann window) in dB of full scale; Histogram: how often each ADC value came, live in the newest second, for a file over the triggers shown so far");
   const avgSel = h("select.input", { "aria-label": t("Average"), title: t("Waveforms and FFT: each record, or the mean of the newest N records"),
                                     onchange: () => { avgN = Number(avgSel.value); store("wave.avg", avgN); restart(); } },
                    AVERAGES.map((n) => h("option", { value: String(n) }, n === 1 ? t("each record") : t("mean of {n}", { n }))));
@@ -137,7 +141,7 @@ export function wavePanel(app, { onBoard } = {}) {
     pickBox,
     h("div.ctl-stack", trigGroup, h("div.row.wrap.ctl-buttons", pauseBtn, allBtn)),
     howStack, combo.controls);
-  panel.appendChild(sub);
+  panel.append(sub, ageLine);
 
   // ---- the plots, and the measurement under them ----
   const wrap = h("div.wave-wrap");
@@ -231,6 +235,7 @@ export function wavePanel(app, { onBoard } = {}) {
     combo.setActive(comb);
     showControls();
     if (!comb) { layout(); load(true); }
+    showAge();
   }
 
   // ---- the channels shown (Channels…, ×): each board keeps its own choice in this browser ----
@@ -382,7 +387,7 @@ export function wavePanel(app, { onBoard } = {}) {
     const wave = plotMode === "wave";
     for (const g of [rangeGroup, linesGroup, mouseGroup, unitGroup]) g.classList.toggle("hidden", !wave);
     avgGroup.classList.toggle("hidden", plotMode === "hist");
-    restartBtn.classList.toggle("hidden", wave && avgN === 1);
+    restartBtn.classList.toggle("hidden", (wave && avgN === 1) || !isFile);   // live: nothing is kept to start again
     resetBtn.classList.toggle("hidden", !wave);
     const n = fileInfo ? (fileInfo.boards[boardSel.value] || 0) : 0;
     trigInput.max = String(Math.max(0, n - 1));
@@ -410,11 +415,15 @@ export function wavePanel(app, { onBoard } = {}) {
     text += " · " + (t0 !== null ? t("time 0 = the trigger, sample {n}", { n: fmtInt(t0) })
                                  : t("time counted from the first sample (the trigger's place is not known)"));
     if (mouse === "measure" && !span && plotMode === "wave") text += " · " + t("drag across a plot to measure a range");
+    const live = Boolean(aggKind());                       // the server's, of the newest second
     if (plotMode === "fft") text += " · " + (avgN === 1 ? t("FFT: the power of each record, its mean taken off and a Hann window; 0 dBFS = a sine over the whole ADC range")
-                                                         : t("FFT: the mean power of the newest {n} records, each with its mean taken off and a Hann window; 0 dBFS = a sine over the whole ADC range", { n: avgN }));
-    if (plotMode === "hist") text += " · " + (eventsTaken() === 1 ? t("Histogram: the sample values of the record taken so far")
-                                                                  : t("Histogram: the sample values of the {n} records taken so far", { n: eventsTaken() }));
-    if (plotMode === "wave" && avgN > 1) text += " · " + t("the mean of the newest {n} records", { n: avgN });
+                                             : live ? t("FFT: the mean power of the newest {n} records within the newest second, each with its mean taken off and a Hann window; 0 dBFS = a sine over the whole ADC range", { n: avgN })
+                                             : t("FFT: the mean power of the newest {n} records, each with its mean taken off and a Hann window; 0 dBFS = a sine over the whole ADC range", { n: avgN }));
+    if (plotMode === "hist") text += " · " + (live ? t("Histogram: the sample values of the records of the newest second, new every second")
+                                              : eventsTaken() === 1 ? t("Histogram: the sample values of the record taken so far")
+                                              : t("Histogram: the sample values of the {n} records taken so far", { n: eventsTaken() }));
+    if (plotMode === "wave" && avgN > 1) text += " · " + (live ? t("the mean of the newest {n} records within the newest second", { n: avgN })
+                                                               : t("the mean of the newest {n} records", { n: avgN }));
     if (paused && source === "live") text += " · " + t("paused: the records kept at Pause");
     setText(sub, text);
     sub.classList.toggle("warn-text", Boolean(s && s.source === "run" && s.common && s.common < s.expected));
@@ -588,12 +597,15 @@ export function wavePanel(app, { onBoard } = {}) {
 
   // ---- data ----
   let seq = null, busy = false, again = false, gone = false;
+  let rtt = 0, shownAge = null;   // live: the newest request's round trip (ms); the age of the data shown, and when
+  // live, the means, FFT and histograms are the server's, of the newest second (v1.0.39): which ("" the record)
+  function aggKind() { return source !== "live" || (plotMode === "wave" && avgN === 1) ? "" : plotMode === "wave" ? "mean" : plotMode; }
+  function wantFull() { return source === "file" && (plotMode !== "wave" || avgN > 1); }   // every sample: the page works them out
+
   // what a request asked for: an answer for anything else (another board, file, trigger or channels chosen while
   // it was on its way) is not shown, and the plots are asked again
-  function wantFull() { return plotMode !== "wave" || avgN > 1; }          // every sample: the page works them out
-
   function asking() {
-    return [source, boardSel.value, source === "file" ? `${file}|${trigger}` : "", sel.join(","), wantFull(), paused].join("|");
+    return [source, boardSel.value, source === "file" ? `${file}|${trigger}` : "", sel.join(","), wantFull(), aggKind(), avgN, paused].join("|");
   }
 
   async function load(force) {
@@ -607,14 +619,17 @@ export function wavePanel(app, { onBoard } = {}) {
     try {
       const bins = wantBins();
       lastBins = bins;
-      const full = wantFull();
+      const full = wantFull(), kind = aggKind();
       const q = full ? { board: boardSel.value || 1, channels: sel.join(","), full: 1, m0: span ? span[0] : undefined, m1: span ? span[1] : undefined }
                      : { board: boardSel.value || 1, bins, x0: zoom ? zoom[0] : undefined, x1: zoom ? zoom[1] : undefined,
-                         m0: span ? span[0] : undefined, m1: span ? span[1] : undefined, channels: sel.join(",") };
+                         m0: span ? span[0] : undefined, m1: span ? span[1] : undefined, channels: sel.join(","),
+                         agg: kind || undefined, n: kind ? avgN : undefined };
       let view;
       if (source === "file") view = await get("/api/files/waveforms", { ...q, path: file, trigger });
       else {
+        const sent = performance.now();
         view = await get("/api/live/waveforms", { ...q, since: force ? undefined : seq });
+        rtt = performance.now() - sent;
         if (view.same) return;
         seq = view.seq;
       }
@@ -629,8 +644,9 @@ export function wavePanel(app, { onBoard } = {}) {
     }
   }
 
-  // ---- Pause: the newest record of each channel shown, every sample, kept here; zooming, the wheel, measuring and
-  // the plot types work on it until Pause again (the server's live view moves on) ----
+  // ---- Pause: what is shown kept here, every sample (the newest record of each channel shown, or the mean, FFT or
+  // histogram of the newest second); zooming, the wheel and measuring work on it until Pause again (the server's
+  // live view moves on). Another board, plot type or average at Pause takes the newest again ----
   function setPaused(on) {
     paused = on;
     pauseBtn.classList.toggle("on", on);
@@ -648,7 +664,8 @@ export function wavePanel(app, { onBoard } = {}) {
     if (!boardSel.value || !sel.length) return;
     let view;
     try {
-      view = await get("/api/live/waveforms", { channels: sel.join(","), full: 1, board: boardSel.value });
+      const kind = aggKind();
+      view = await get("/api/live/waveforms", { channels: sel.join(","), full: 1, board: boardSel.value, agg: kind || undefined, n: kind ? avgN : undefined });
     } catch (err) {
       return;
     }
@@ -657,10 +674,10 @@ export function wavePanel(app, { onBoard } = {}) {
     show(frozenView());
   }
 
-  // the records kept, as the server would send them: each channel thinned to the zoom window (or all of it for the
-  // means, FFT and histograms) and the range measured; a channel chosen after Pause is not in it
+  // the records kept, as the server would send them: each channel thinned to the zoom window and the range measured
+  // (a spectrum or histogram as kept); a channel chosen after Pause is not in it
   function frozenView() {
-    const v = frozen, full = wantFull(), bins = wantBins();
+    const v = frozen, bins = wantBins();
     lastBins = bins;
     const byCh = new Map(v.channels.map((c) => [c.ch, c]));
     const channels = sel.map((c) => {
@@ -668,7 +685,7 @@ export function wavePanel(app, { onBoard } = {}) {
       if (!ch) return { ch: c, chid: 10000 + 10 * Number(v.board) + c, enabled: true, present: false, notKept: true };
       if (!ch.present || !ch.data) return ch;
       const y = ch.data.y;
-      return { ...ch, data: full ? ch.data : envelope(y, zoom ? zoom[0] : 0, zoom ? zoom[1] : null, bins),
+      return { ...ch, data: envelope(y, zoom ? zoom[0] : 0, zoom ? zoom[1] : null, bins),
                measure: span ? measure(y, span[0], span[1], ch.baseline, SAMPLE_NS) : undefined };
     });
     return { ...v, channels };
@@ -679,6 +696,7 @@ export function wavePanel(app, { onBoard } = {}) {
   // once (taken), however often it comes back (stepping back in a file, a zoom, Pause). Returns the measurement of
   // the trace shown when the page makes the trace (the mean of N), else undefined (the server's)
   function showPlot(x, ch, from, recId) {
+    if (ch.agg) return showAgg(x, ch);                   // live: the server's, of the newest second
     const wave = plotMode === "wave";
     x.plotEl.classList.toggle("hidden", !wave);
     x.xyEl.classList.toggle("hidden", wave);
@@ -709,19 +727,44 @@ export function wavePanel(app, { onBoard } = {}) {
       if (fresh && y.length > 8) { const ps = powerSpectrum(y); x.ring.add(scaledPower(ps)); x.fftN = ps.n; }
       if (!x.ring.count) { x.xy.set([], [], {}); return undefined; }
       const sp = spectrumDb(x.ring.sum, x.ring.count, x.fftN, 0, SAMPLE_NS, ADC_MAX);     // each scaled by its own length (P6)
-      const f = sp.freq.slice(1), db = sp.db.slice(1);           // without the mean (0 Hz)
-      let k = 0;
-      for (let i = 1; i < db.length; i++) if (db[i] > db[k]) k = i;
-      x.xy.set(f, db, { xLabel: "MHz", yLabel: "dBFS", stepped: false, xFmt: (v) => `${fmtNum(v, 2)} MHz`, yFmt: (v) => `${fmtNum(v, 1)} dBFS` });
-      clear(x.meta, t("peak {f} MHz, {db} dBFS · mean of {k}", { f: fmtNum(f[k] || 0, 2), db: fmtNum(db[k] || 0, 1), k: x.ring.count }));
+      drawFft(x, sp.freq.slice(1), sp.db.slice(1), x.ring.count);
       return undefined;
     }
     if (fresh) x.hist.add(y);                            // the samples histogram
-    const b = x.hist.bins(300), st = x.hist.stats();
+    drawHist(x, x.hist.stats());
+    return undefined;
+  }
+
+  // live (v1.0.39): the server's mean, spectrum or histogram of the records of the newest second (agg: which, and of
+  // how many records); returns the measurement of the mean shown, as showPlot
+  function showAgg(x, ch) {
+    const kind = ch.agg.kind;
+    x.plotEl.classList.toggle("hidden", kind !== "mean");
+    x.xyEl.classList.toggle("hidden", kind === "mean");
+    if (kind === "mean") {
+      x.plot.setView(ch.present ? ch : null);
+      if (ch.present) clear(x.meta, t("mean of {k}", { k: ch.agg.count }));
+      return ch.measure ? { ...ch.measure, float: true } : undefined;
+    }
+    if (!x.xy) x.xy = new XYPlot(x.xyEl, { readout: x.read });
+    if (kind === "fft" && ch.fft) drawFft(x, ch.fft.freq.slice(1), ch.fft.db.slice(1), ch.fft.count);
+    else if (kind === "hist" && ch.hist) { x.hist.setCounts(ch.hist.lo, ch.hist.width, ch.hist.counts); drawHist(x, ch.hist, ch.hist.records); }
+    else x.xy.set([], [], {});
+    return undefined;
+  }
+
+  function drawFft(x, f, db, k) {                       // a spectrum without its mean (0 Hz), of k records
+    let j = 0;
+    for (let i = 1; i < db.length; i++) if (db[i] > db[j]) j = i;
+    x.xy.set(f, db, { xLabel: "MHz", yLabel: "dBFS", stepped: false, xFmt: (v) => `${fmtNum(v, 2)} MHz`, yFmt: (v) => `${fmtNum(v, 1)} dBFS` });
+    clear(x.meta, t("peak {f} MHz, {db} dBFS · mean of {k}", { f: fmtNum(f[j] || 0, 2), db: fmtNum(db[j] || 0, 1), k }));
+  }
+
+  function drawHist(x, st, k) {                         // the card's histogram; st: n samples, mean, std; k: records
+    const b = x.hist.bins(300);
     x.xy.set(b.xs, b.ys, { xLabel: b.width > 1 ? t("ADC ({w} codes a bin)", { w: b.width }) : "ADC", yLabel: t("entries"), stepped: true,
                          xFmt: (v) => `ADC ${fmtInt(v)}${b.width > 1 ? `–${fmtInt(v + b.width - 1)}` : ""}`, yFmt: (v) => fmtInt(v) });
-    clear(x.meta, st.n ? `${fmtInt(st.n)} · μ ${fmtNum(st.mean, 1)} · σ ${fmtNum(st.std, 2)}` : null);
-    return undefined;
+    clear(x.meta, st.n ? `${k === undefined ? fmtInt(st.n) : t("{k} records", { k: fmtInt(k) })} · μ ${fmtNum(st.mean, 1)} · σ ${fmtNum(st.std, 2)}` : null);
   }
 
   function setPlot(v) {
@@ -739,11 +782,12 @@ export function wavePanel(app, { onBoard } = {}) {
     cards.forEach((c) => c.plot.setUnit(v, MV_PER_ADC));
   }
 
-  // the means and histograms begin again (Restart, another plot type or average, board, file or source)
+  // the means and histograms begin again (Restart, another plot type or average, board, file or source); at Pause
+  // the newest are kept again, of the new plot type
   function restart() {
     clearAcc();
     showControls();
-    load(true);
+    if (source === "live" && paused) freeze(); else load(true);
   }
 
   function clearCard(x) {
@@ -780,10 +824,13 @@ export function wavePanel(app, { onBoard } = {}) {
       x.card.classList.toggle("short", Boolean(ch.short));
       const shortChip = ch.short ? chip(t("short: {n} of {full}", { n: fmtInt(ch.nsamps), full: fmtInt(ch.full_length) }), "warning", "alert") : null;
       if (shortChip && compared) shortChip.title = comparedText(compared);
-      clear(x.warn, shortChip);
+      const ago = !isFile && !paused && view.running && ch.age_s > AGE_WARN_S ? chip(t("{s} s ago", { s: fmtInt(ch.age_s) }), "", "clock") : null;
+      if (ago) ago.title = t("This channel's newest record came {s} s ago", { s: fmtNum(ch.age_s, 1) });
+      clear(x.warn, shortChip, ago);
       let emptyText = "";
       if (!ch.enabled) emptyText = t("not read out");
-      else if (!ch.present) emptyText = isFile ? t("no waveform for this trigger (missing)") : t("waiting for data");
+      else if (!ch.present) emptyText = isFile ? t("no waveform for this trigger (missing)")
+                                        : ch.agg ? t("no record of this channel in the newest second") : t("waiting for data");
       else if (ch.error) emptyText = t("cannot read a waveform: {err}", { err: ch.error });
       x.empty.classList.toggle("hidden", !emptyText);
       setText(x.empty, emptyText);
@@ -797,6 +844,20 @@ export function wavePanel(app, { onBoard } = {}) {
       showMeasure(x, ch, m === undefined ? ch.measure : m);
     }
     if (plotMode === "hist") showControls();             // the number of records in the histograms
+    if (!isFile && !paused) shownAge = view.running && typeof view.data_age_s === "number" ? { s: view.data_age_s + rtt / 2000, at: performance.now() } : null;
+    showAge();
+  }
+
+  // live: how old the newest trigger shown is (the server's data_age_s, half the request's round trip for its way
+  // here, and the time since), until newer data come; not for a file, at Pause or without a run going (v1.0.39)
+  function showAge() {
+    const on = Boolean(shownAge) && source === "live" && !paused && viewMode !== "combined" && Boolean(app.state.run && app.state.run.active);
+    ageLine.classList.toggle("hidden", !on);
+    if (!on) return;
+    const s = shownAge.s + (performance.now() - shownAge.at) / 1000, late = s > AGE_WARN_S;
+    setText(ageLine, late ? t("Newest trigger shown: {s} s ago, so the plots lag behind the run", { s: fmtNum(s, 1) })
+                          : t("Newest trigger shown: {s} s ago", { s: fmtNum(s, 1) }));
+    ageLine.classList.toggle("warn-text", late);
   }
 
   // one row of the measurement table: the numbers of the range on this channel (m: of the trace shown, the server's,
@@ -820,8 +881,8 @@ export function wavePanel(app, { onBoard } = {}) {
   showControls();
   enlarge(null);
   setView(viewMode);
-  const timer = setInterval(() => { if (source === "live" && !paused) { if (viewMode === "combined") combo.load(false); else load(false); } },
-                            LIVE_PLOT_MS);
+  const timer = setInterval(() => { if (source === "live" && !paused) { if (viewMode === "combined") combo.load(false); else load(false); }
+                                    showAge(); }, LIVE_PLOT_MS);
   // the first data once the panel is on the page (the number of points follows the width of the plots)
   requestAnimationFrame(() => { layout(); if (source === "file") { if (file) openFile(file); } else load(true); });
 

@@ -651,6 +651,18 @@ async def live_waveforms(request):
     args = (int_query(request, "board", 1, 0, 999), int_query(request, "x0", 0, 0), int_query(request, "x1", None, 0),
             int_query(request, "bins", 800, 16, 4000), int_query(request, "since", None), span_query(request),
             channels_query(request), int_query(request, "full", 0, 0, 1) == 1)
+    agg = request.query.get("agg", "")
+    if agg:                         # the newest second: means, FFT, histograms of its records (v1.0.39)
+        if agg not in ("mean", "fft", "hist"):
+            raise ValueError("agg must be mean, fft or hist")
+        n = int_query(request, "n", 1, 1, 64)
+        if args[4] is not None and args[4] == st.runs.live_seq:
+            return {"same": True, "seq": st.runs.live_seq}
+        snap = st.runs.live_snapshot(args[0], args[6])
+        # their samples are read from the data files and worked out in a thread, not in the event loop
+        text = await asyncio.to_thread(lambda: json.dumps(st.runs.live_aggregate(
+            snap, args[0], args[6], agg, n, args[1], args[2], args[3], args[5], args[7])))
+        return web.Response(text=text, content_type="application/json")
     if not args[-1]:
         return st.runs.live_waveforms(*args)
     # every sample of 8 channels: 1.5 MB of JSON, made in a thread, not in the server's event loop (L20)

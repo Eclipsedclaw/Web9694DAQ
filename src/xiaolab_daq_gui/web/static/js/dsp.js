@@ -95,9 +95,10 @@ export class Ring {
   clear() { this.items = []; this.sum = null; }
 }
 
-// the sample values of many events: counts per ADC code; bins() joins codes so at most `most` bins remain
+// the sample values of many events: counts per ADC code (or per `unit` codes, as the server sends the live
+// histograms of the newest second, v1.0.39); bins() joins codes so at most `most` bins remain
 export class SampleHistogram {
-  constructor() { this.counts = new Map(); this.n = 0; }
+  constructor() { this.counts = new Map(); this.n = 0; this.unit = 1; }
   add(samples) {
     for (let i = 0; i < samples.length; i++) {
       const v = Math.round(samples[i]);
@@ -105,18 +106,24 @@ export class SampleHistogram {
     }
     this.n += samples.length;
   }
-  clear() { this.counts = new Map(); this.n = 0; }
+  clear() { this.counts = new Map(); this.n = 0; this.unit = 1; }
+  // the server's counts per bin of `width` codes from lo (files.sample_histogram)
+  setCounts(lo, width, counts) {
+    this.clear();
+    this.unit = Math.max(1, width);
+    counts.forEach((c, i) => { if (c) { this.counts.set(lo + i * this.unit, c); this.n += c; } });
+  }
   stats() {
     let s = 0, s2 = 0;
-    for (const [v, c] of this.counts) { s += v * c; s2 += v * v * c; }
+    for (const [k, c] of this.counts) { const v = k + (this.unit - 1) / 2; s += v * c; s2 += v * v * c; }
     const mean = this.n ? s / this.n : 0;
     return { n: this.n, mean, std: this.n ? Math.sqrt(Math.max(0, s2 / this.n - mean * mean)) : 0 };
   }
   bins(most = 400) {
     if (!this.counts.size) return { xs: [], ys: [], width: 1 };
-    const keys = [...this.counts.keys()];
-    const lo = Math.min(...keys), hi = Math.max(...keys);
-    const width = Math.max(1, Math.ceil((hi - lo + 1) / most));
+    const keys = [...this.counts.keys()], u = this.unit;
+    const lo = Math.min(...keys), hi = Math.max(...keys) + u - 1;
+    const width = u * Math.max(1, Math.ceil((hi - lo + 1) / (most * u)));     // whole bins of the server's
     const nb = Math.floor((hi - lo) / width) + 1, ys = new Array(nb).fill(0), xs = new Array(nb);
     for (const [v, c] of this.counts) ys[Math.floor((v - lo) / width)] += c;
     for (let b = 0; b < nb; b++) xs[b] = lo + b * width;

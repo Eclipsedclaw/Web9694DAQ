@@ -36,14 +36,17 @@ import time
 from collections import deque
 from dataclasses import asdict, dataclass, field, replace
 
+import numpy as np
+
 from xiaolab_daq_gui import __version__
 from xiaolab_daq_gui.core.daqconfig import (CHANNELS, SHELL_UNSAFE, ConfigError, DaqConfig, Problem, check_config,
                                              load_config, new_run_folder, next_run_number, raw_folder, save_config)
 from xiaolab_daq_gui.core.livestats import LiveStats
-from xiaolab_daq_gui.core.rawstream import RawFollower, StreamError, read_samples
+from xiaolab_daq_gui.core.rawstream import RawFollower, StreamError, read_samples, read_samples_many
 from xiaolab_daq_gui.core.system import disk_free, running_programs
 from xiaolab_daq_gui.core.testdaq_output import OutputParser, is_error_line
-from xiaolab_daq_gui.web.files import TTT_NS, channel_view, combined_view, reference_lines, side_conf, stats_view
+from xiaolab_daq_gui.web.files import (TTT_NS, channel_view, combined_view, reference_lines, sample_histogram, side_conf,
+                                      spectrum_db, stats_view)
 from xiaolab_daq_gui.web.settings import PROJECT, write_atomic
 
 KILL_AFTER_S = 15           # Kill is offered when testDAQ has not ended this long after Stop
@@ -94,6 +97,8 @@ class Active:
     complete: bool = True                               # at the end: the live view read all of the data (v1.0.35)
     bytes_read: int = 0                                 # at the end: the bytes of the data files it read,
     bytes_in_files: int = 0                             # of the bytes in them
+    clock: tuple | None = None                          # (time, ttt) of the newest data file's first triggers: the
+                                                        # trigger times on the clock, for the data's age (v1.0.39)
 
     def path(self, name: str) -> str:
         return os.path.join(self.run_dir, name)
@@ -112,6 +117,11 @@ def pid_runs(pid: int | None, marker: str = "") -> bool:
 
 
 RECENT_PER_CHANNEL = 512      # record headers kept per channel for the combined view
+LIVE_WINDOW_S = 1.0           # the live plot's means, FFT and histograms: the newest second of the board's data (v1.0.39)
+HIST_RECORDS = 512            # records of a channel in such a histogram, at most (the newest)
+AGG_SAMPLES = 1 << 18         # samples of a channel in such a mean or spectrum, at most (long records: fewer records)
+HIST_SAMPLES = 1 << 20        # and in such a histogram
+DATA_NAME_TIME = re.compile(r"_(\d{8}_\d{6})\.dat$")     # testDAQ's data file names end with the time they were opened
 RUN_FOLDER = re.compile(r"^\d{8}_\d{6}")      # a run folder's name: the date and time of its start
 CHUNK = 5000                  # records counted between two looks at the server's other work (L3)
 DISPLAY_FOLDER = "display_only"     # in the state folder: the parts of the runs without the .dat file
@@ -137,6 +147,45 @@ def cards_of(cfg: DaqConfig) -> list[dict]:
     which may differ from the run's: other cards, another order)."""
     return [{"index": i, "brdID": b.brdID, "IP": b.IP, "channelenable": b.channelenable,
              "pulsePolarity": b.pulsePolarity, "thresholds": list(b.thresholds)} for i, b in enumerate(cfg.boards)]
+
+
+def opened_time(path: str) -> float:
+    """When testDAQ opened a data file, from the time in its name (to the second, so + 0.5 s); else now."""
+    m = DATA_NAME_TIME.search(path)
+    if m:
+        try:
+            return time.mktime(time.strptime(m.group(1), "%Y%m%d_%H%M%S")) + 0.5
+        except (ValueError, OverflowError):
+            pass
+    return time.time()
+
+
+def data_age(clock: tuple | None, ttt: int | None, now: float) -> float | None:
+    """Seconds from a trigger to now (v1.0.39), the trigger times put on the clock by the newest data file: when
+    testDAQ opened it, and its earliest first trigger (testDAQ writes the data within a second of the trigger,
+    run00302-3 of 2026-12-24); None without them."""
+    if clock is None or ttt is None:
+        return None
+    wall, ttt0 = clock
+    return round(max(0.0, now - wall - (int(ttt) - int(ttt0)) * TTT_NS * 1e-9), 1)
+
+
+def newest_within(entries: list, most: int, samples: int) -> list:
+    """The first (newest) of entries (path, record): at most `most`, and at most `samples` samples in all (one at
+    least), so that a second of long records costs the server no more than one of short records (v1.0.39)."""
+    out, total = [], 0
+    for e in entries[:most]:
+        if out and total + e[1].nsamps > samples:
+            break
+        out.append(e)
+        total += e[1].nsamps
+    return out
+
+
+def live_settings(cfg: DaqConfig, run_dir: str | None) -> dict:
+    """What the live plot's records are compared with: the configuration of the run they come from."""
+    return {"source": "live", "run_dir": run_dir, "run": os.path.basename(run_dir) if run_dir else None,
+            "expected": cfg.window_samples, "trigmode": cfg.global_config.trigmode}
 
 
 def _nan_none(x):
@@ -441,8 +490,10 @@ class RunManager:
                 if not os.path.isabs(path):     # testDAQ runs in the run folder
                     path = os.path.join(a.run_dir, path)
                     a.parser.state.data_files[-1] = path
-                a.followers.append(RawFollower(path, with_samples="newest"))   # every record counted; the plots
+                follower = RawFollower(path, with_samples="newest")   # every record counted; the plots
                 # show only each channel's newest, so only its samples are read (the file itself is not touched)
+                follower.opened_at = opened_time(path) if a.reattached else time.time()     # the data's age
+                a.followers.append(follower)
                 if not a.display_dir:           # a part of a run without the .dat file is not kept
                     self._write_side_conf(a, path)
             elif name == "progress" and a.parser.state.t and not math.isnan(a.parser.state.bandwidth):
@@ -518,6 +569,9 @@ class RunManager:
                 f.close()
                 break                       # the newer files wait: their records come later
             out += [(f.path, r) for r in got]
+            if got and getattr(f, "anchor", None) is None and hasattr(f, "opened_at"):
+                f.anchor = (f.opened_at, min(r.ttt for r in got[:256]))     # its first triggers: when it was opened
+                a.clock = f.anchor                  # the newest file's: the files come in order (v1.0.39)
             try:
                 f.size = os.path.getsize(f.path)     # for the page, here in the thread (not in the event loop, L4)
                 more = f.size > f.bytes_read
@@ -918,15 +972,82 @@ class RunManager:
         a = self.active
         latest, cfg = (a.latest, a.cfg) if a else (self.last_latest, self.last_cfg or self.station.cfg)
         board = cfg.board_by_id(brd_id)
-        channels = []
+        channels, now = [], time.time()
         for c in range(CHANNELS) if chans is None else chans:
             chid = 10000 + 10 * brd_id + c
             rec, trigger = latest.get(chid, (None, None))
-            channels.append(channel_view(rec, rec.samples if rec is not None else None,
-                                         bool(board.channelenable >> c & 1) if board else True, chid, trigger,
-                                         cfg.window_samples, x0, x1, bins, reference_lines(cfg, brd_id, c), span, full))
+            view = channel_view(rec, rec.samples if rec is not None else None,
+                                bool(board.channelenable >> c & 1) if board else True, chid, trigger,
+                                cfg.window_samples, x0, x1, bins, reference_lines(cfg, brd_id, c), span, full)
+            view["age_s"] = data_age(a.clock if a else None, rec.ttt if rec is not None else None, now)
+            channels.append(view)
         run_dir = a.run_dir if a else (self.last or {}).get("run_dir")
-        settings = {"source": "live", "run_dir": run_dir, "run": os.path.basename(run_dir) if run_dir else None,
-                    "expected": cfg.window_samples, "trigmode": cfg.global_config.trigmode}
+        ages = [ch["age_s"] for ch in channels if ch["age_s"] is not None]
         return {"source": "live", "board": brd_id, "seq": self.live_seq, "running": a is not None,
-                "settings": settings, "channels": channels}
+                "settings": live_settings(cfg, run_dir), "channels": channels, "server_time": now,
+                "data_age_s": min(ages) if ages else None}
+
+    # ---- the live plot of the newest second: its means, FFT and histograms, made here (v1.0.39) ----
+    def live_snapshot(self, brd_id: int, chans: list[int] | None) -> dict:
+        """What live_aggregate needs, copied in the event loop (the polls change the record lists meanwhile)."""
+        a = self.active
+        recent, latest, cfg = ((a.recent, a.latest, a.cfg) if a else
+                               (self.last_recent, self.last_latest, self.last_cfg or self.station.cfg))
+        mine = [entry[0].ttt for chid, entry in list(latest.items())
+                if (chid - 10000) // 10 == brd_id and entry[0] is not None]
+        return {"recent": {c: list(recent.get(10000 + 10 * brd_id + c, ()))
+                           for c in (range(CHANNELS) if chans is None else chans)},
+                "newest": max(mine, default=None), "cfg": cfg, "clock": a.clock if a else None,
+                "seq": self.live_seq, "running": a is not None,
+                "run_dir": a.run_dir if a else (self.last or {}).get("run_dir")}
+
+    @staticmethod
+    def live_aggregate(snap: dict, brd_id: int, chans: list[int] | None, kind: str, n: int, x0: int,
+                       x1: int | None, bins: int, span: tuple[int, int] | None = None, full: bool = False) -> dict:
+        """The live plot of the newest second (v1.0.39; before, the page took one record of each channel a second,
+        so a mean of 64 spanned a minute and a histogram every second since Restart): of each channel the records of
+        the last LIVE_WINDOW_S of the board's data (up to its newest trigger), newest first; kind "mean": the mean of
+        the newest n of the newest one's length, "fft": the mean power spectrum of the newest n, "hist": the
+        histogram of the sample values of at most HIST_RECORDS (fewer when long: AGG_SAMPLES, HIST_SAMPLES). full: every sample of the mean (the copy kept at
+        Pause). In a thread: the samples are read from the files."""
+        cfg, newest, now = snap["cfg"], snap["newest"], time.time()
+        board = cfg.board_by_id(brd_id)
+        lo = None if newest is None else newest - int(LIVE_WINDOW_S * 1e9 / TTT_NS)
+        channels = []
+        for c in range(CHANNELS) if chans is None else chans:
+            chid = 10000 + 10 * brd_id + c
+            enabled = bool(board.channelenable >> c & 1) if board is not None else True
+            ring = [e for e in reversed(snap["recent"].get(c, ())) if lo is not None and e[1].ttt >= lo and e[1].nsamps]
+            if kind == "hist":
+                picked = newest_within(ring, HIST_RECORDS, HIST_SAMPLES)
+            elif ring:                      # a mean: one record length; a spectrum: one length of the FFT (dsp.js)
+                key = (lambda r: r.nsamps) if kind == "mean" else (lambda r: 1 << max(1, r.nsamps - 1).bit_length())
+                picked = newest_within([e for e in ring if key(e[1]) == key(ring[0][1])], n, AGG_SAMPLES)
+            else:
+                picked = []
+            got = [(e[1], s) for e, s in zip(picked, read_samples_many(picked)) if s is not None]
+            agg = {"kind": kind, "count": len(got), "of": HIST_RECORDS if kind == "hist" else n,
+                   "window_s": LIVE_WINDOW_S}
+            if not got:
+                channels.append({"chid": chid, "ch": c, "enabled": enabled, "present": False, "trigger": None,
+                                 "agg": agg, "age_s": None, **reference_lines(cfg, brd_id, c)})
+                continue
+            rec, first = got[0]
+            if kind == "mean":
+                mean = np.zeros(len(first))
+                for _, s in got:            # one record at a time (np.stack of 64 long records: 16 MB a channel)
+                    mean += s
+                mean /= len(got)
+                view = channel_view(rec, mean, enabled, chid, None, cfg.window_samples, x0, x1, bins,
+                                    reference_lines(cfg, brd_id, c), span, full, decimals=2)
+            else:
+                view = channel_view(rec, first, enabled, chid, None, cfg.window_samples, x0, x1, bins,
+                                    reference_lines(cfg, brd_id, c))
+                view.pop("data", None)      # the page draws the spectrum or the histogram, not the waveform
+                view[kind] = (spectrum_db if kind == "fft" else sample_histogram)([s for _, s in got])
+            view.update(agg=agg, age_s=data_age(snap["clock"], rec.ttt, now))
+            channels.append(view)
+        ages = [ch["age_s"] for ch in channels if ch["age_s"] is not None]
+        return {"source": "live", "board": brd_id, "seq": snap["seq"], "running": snap["running"],
+                "settings": live_settings(cfg, snap["run_dir"]), "channels": channels, "server_time": now,
+                "data_age_s": min(ages) if ages else None}

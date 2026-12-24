@@ -220,3 +220,34 @@ def read_samples(path: str, record: Record) -> np.ndarray:
     with open(path, "rb") as f:
         f.seek(record.offset + HEADER_SIZE)
         return np.frombuffer(f.read(2 * record.nsamps), dtype="<u2").copy()
+
+
+def read_samples_many(items: list[tuple[str, Record]]) -> list[np.ndarray | None]:
+    """The samples of many records, (data file, record header) each, in their order: each file is opened once and
+    every record read where it lies (the live plot of the newest second, v1.0.39: up to 512 records of each channel
+    shown, a second). A record whose samples were kept (record.samples) needs no file; one that cannot be read (a
+    part deleted, a network error, a file cut short) gives None."""
+    out: list[np.ndarray | None] = [None] * len(items)
+    by_path: dict[str, list[int]] = {}
+    for i, (path, rec) in enumerate(items):
+        if rec.samples is not None:
+            out[i] = rec.samples
+        elif path:
+            by_path.setdefault(path, []).append(i)
+    for path, where in by_path.items():
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            for i in where:
+                rec = items[i][1]
+                try:
+                    raw = os.pread(fd, 2 * rec.nsamps, rec.offset + HEADER_SIZE)
+                except OSError:
+                    continue
+                if len(raw) == 2 * rec.nsamps:
+                    out[i] = np.frombuffer(raw, dtype="<u2")
+        finally:
+            os.close(fd)
+    return out

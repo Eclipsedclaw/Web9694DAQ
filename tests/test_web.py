@@ -9,6 +9,7 @@ import contextlib
 import glob
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -16,14 +17,18 @@ import stat
 import subprocess
 import sys
 import time
+import types
 import unittest
+from collections import Counter
+from unittest import mock
 
 import numpy as np
 from aiohttp.test_utils import TestClient, TestServer
 
 from xiaolab_daq_gui.core.daqconfig import load_config, read_note, save_config
 from xiaolab_daq_gui.core.livestats import LiveStats
-from xiaolab_daq_gui.core.rawstream import HEADER, HEADER_SIZE, RawFollower, index_file, parse_records, read_samples
+from xiaolab_daq_gui.core.rawstream import (HEADER, HEADER_SIZE, RawFollower, index_file, parse_records, read_samples,
+                                            read_samples_many)
 from xiaolab_daq_gui.core import eventbuild
 from xiaolab_daq_gui.web import runs as runs_module
 from xiaolab_daq_gui.web import sequence as sequence_module
@@ -83,6 +88,150 @@ class LinesAndMeasureTests(unittest.TestCase):
         cfg.global_config.trigmode = 3                                    # the software trigger uses no threshold
         self.assertFalse(reference_lines(cfg, b.brdID, 0)["threshold_used"])
         self.assertIsNone(reference_lines(None, b.brdID, 0)["trigger_at"])     # no settings known
+
+
+def js_power(samples):
+    """dsp.js powerSpectrum, line by line with its own radix-2 FFT: what the page's FFT plot computed (P6)."""
+    m = len(samples)
+    n = 1
+    while n < max(2, m):
+        n <<= 1
+    mean = sum(samples) / m
+    re, im = [0.0] * n, [0.0] * n
+    for i in range(m):
+        re[i] = (samples[i] - mean) * (0.5 - 0.5 * math.cos(2 * math.pi * i / max(1, m - 1)))
+    j = 0
+    for i in range(1, n):
+        bit = n >> 1
+        while j & bit:
+            j ^= bit
+            bit >>= 1
+        j ^= bit
+        if i < j:
+            re[i], re[j], im[i], im[j] = re[j], re[i], im[j], im[i]
+    size = 2
+    while size <= n:
+        ang, half = -2 * math.pi / size, size >> 1
+        wr, wi = math.cos(ang), math.sin(ang)
+        for i in range(0, n, size):
+            cr, ci = 1.0, 0.0
+            for k in range(half):
+                a, b = i + k, i + k + half
+                tr, ti = re[b] * cr - im[b] * ci, re[b] * ci + im[b] * cr
+                re[b], im[b] = re[a] - tr, im[a] - ti
+                re[a] += tr
+                im[a] += ti
+                cr, ci = cr * wr - ci * wi, cr * wi + ci * wr
+        size <<= 1
+    return [(re[k] ** 2 + im[k] ** 2) * (4 / m) ** 2 for k in range(n // 2 + 1)], n     # scaledPower
+
+
+class LiveNewestSecondTests(unittest.TestCase):
+    """The live plot of the newest second (v1.0.39): the records of each channel's last second of the board's
+    data; their mean, FFT and histogram made by the server as the page made them; the data's age."""
+
+    def setUp(self):
+        self.dir = os.path.abspath(os.path.join(TMP, "newest_second"))
+        shutil.rmtree(self.dir, ignore_errors=True)
+        os.makedirs(self.dir)
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def test_spectrum_as_the_page(self):
+        rng = np.random.default_rng(5)
+        arrays = [rng.normal(8200, 3, 142).round() for _ in range(3)] + [rng.normal(8200, 3, 200).round(),
+                                                                         rng.normal(8200, 3, 100).round()]
+        got = files_module.spectrum_db(arrays)
+        powers = [js_power(list(a)) for a in arrays if len(a) > 8]
+        same_n = [p for p, n in powers if n == powers[0][1]]                 # 142 and 200 samples: n = 256
+        total = [sum(p[k] for p in same_n) for k in range(len(same_n[0]))]
+        ref_db = [20 * math.log10(max(math.sqrt(v / len(same_n)) / 8192, 1e-12)) for v in total]
+        self.assertEqual((got["n"], got["count"], len(got["db"])), (256, 4, 129))
+        np.testing.assert_allclose(got["db"], ref_db, atol=0.011)
+        self.assertAlmostEqual(got["freq"][1], 1000 / (256 * 2), places=3)    # MHz
+        sine = 8192 + 8191 * np.sin(2 * np.pi * 32 * np.arange(256) / 256)   # a full-scale sine: about 0 dBFS
+        peak = files_module.spectrum_db([sine])
+        self.assertEqual(int(np.argmax(peak["db"])), 32)
+        self.assertLess(abs(max(peak["db"])), 0.5)
+        self.assertIsNone(files_module.spectrum_db([np.arange(8)]))           # 8 samples or fewer: none
+
+    def test_histogram_as_the_page(self):
+        arrays = [np.array([8200, 8201, 8201, 8199]), np.array([8205, 8200])]
+        h = files_module.sample_histogram(arrays)
+        counts = Counter(int(v) for a in arrays for v in a)
+        self.assertEqual((h["lo"], h["width"], h["records"], h["n"]), (8199, 1, 2, 6))
+        self.assertEqual({h["lo"] + i: c for i, c in enumerate(h["counts"]) if c}, dict(counts))
+        both = np.concatenate(arrays)
+        self.assertAlmostEqual(h["mean"], both.mean())
+        self.assertAlmostEqual(h["std"], both.std())                         # as dsp.js stats(): the population σ
+        wide = files_module.sample_histogram([np.array([0, 16383, 8000])])   # more than 4096 codes: bins of 4
+        self.assertEqual((wide["width"], sum(wide["counts"]), len(wide["counts"])), (4, 3, 4096))
+        self.assertIsNone(files_module.sample_histogram([]))
+
+    def test_read_many_and_the_newest_second(self):
+        path = os.path.join(self.dir, "run00007_file0000_20261224_170000.dat")
+        tick = 500_000_000                                     # ticks of a second
+        t_end = 10 * tick
+        recs = [(10010, t_end - 2 * tick, [8100] * 16),        # board 1 ch 0: 2 s before the newest, left out
+                (10010, t_end - tick // 2, [8200] * 16),
+                (10011, t_end - 3 * tick, [8300] * 16),        # ch 1: nothing in the newest second
+                (10010, t_end, [8210] * 8 + [8190] * 8),
+                (10020, t_end + tick, [1] * 16)]               # board 2: not this board's newest
+        write_records(path, recs)
+        headers = parse_records(open(path, "rb").read(), 0, False)[0]
+        got = read_samples_many([(path, r) for r in headers] + [(os.path.join(self.dir, "gone.dat"), headers[0])])
+        self.assertEqual([int(a[0]) for a in got[:5]], [8100, 8200, 8300, 8210, 1])
+        self.assertIsNone(got[5])                                              # a file that is not there
+        kept = headers[1].__class__(**{**{f: getattr(headers[1], f) for f in ("chid", "ttt", "tbusy", "nsamps",
+                                                                          "protocol", "offset")},
+                                     "samples": np.full(16, 7, "<u2")})
+        self.assertEqual(int(read_samples_many([("", kept)])[0][0]), 7)       # samples kept: no file needed
+        cfg = default_config()
+        snap = {"recent": {0: [(path, headers[0]), (path, headers[1]), (path, headers[3])], 1: [(path, headers[2])]},
+                "newest": t_end, "cfg": cfg, "clock": (1000.0, 0), "seq": 3, "running": True, "run_dir": "/x/run"}
+        agg = runs_module.RunManager.live_aggregate
+        mean = agg(snap, 1, [0, 1], "mean", 4, 0, None, 800)
+        ch0, ch1 = mean["channels"]
+        self.assertEqual((ch0["agg"]["count"], ch0["agg"]["kind"], ch1["agg"]["count"], ch1["present"]), (2, "mean", 0, False))
+        self.assertEqual(ch0["data"]["y"], [8205.0] * 8 + [8195.0] * 8)        # (newest + the one before) / 2
+        self.assertEqual(ch0["ttt"], t_end)                                     # the newest record's header
+        kept = agg(snap, 1, [0], "mean", 4, 0, None, 800, (6, 10), True)["channels"][0]     # at Pause
+        self.assertEqual((kept["data"]["mode"], kept["data"]["y"][7:9]), ("raw", [8205.0, 8195.0]))
+        self.assertEqual((kept["measure"]["min"], kept["measure"]["first"], kept["measure"]["last"]), (8195.0, 8205.0, 8195.0))
+        half = files_module.measure(np.array([8200.5, 8199.25]), 0, 2, 8200.0)             # a mean: not whole counts
+        self.assertEqual((half["min"], half["max"], half["first"]), (8199.25, 8200.5, 8200.5))
+        whole = files_module.measure(np.array([8200, 8199], dtype="<u2"), 0, 2, 8200.0)
+        self.assertEqual((whole["min"], type(whole["min"]), type(whole["last"])), (8199, int, int))
+        fft = agg(snap, 1, [0], "fft", 1, 0, None, 800)["channels"][0]
+        self.assertEqual((fft["agg"]["count"], fft["fft"]["count"], "data" in fft), (1, 1, False))
+        hist = agg(snap, 1, [0], "hist", 1, 0, None, 800)["channels"][0]
+        self.assertEqual((hist["hist"]["records"], hist["hist"]["n"], hist["hist"]["lo"]), (2, 32, 8190))
+        self.assertIsNotNone(mean["data_age_s"])
+
+    def test_long_records_cost_no_more(self):
+        """A second of long records: fewer of them in a mean, spectrum or histogram (AGG_SAMPLES, HIST_SAMPLES), and
+        a spectrum of at most SPECTRUM_POINTS frequencies that keeps its highest line and 0 Hz."""
+        def rec(m):
+            return ("", types.SimpleNamespace(nsamps=m))
+        pick = runs_module.newest_within
+        self.assertEqual(len(pick([rec(32042)] * 64, 64, runs_module.AGG_SAMPLES)), 8)       # 8 x 32042 <= 2^18
+        self.assertEqual(len(pick([rec(142)] * 600, runs_module.HIST_RECORDS, runs_module.HIST_SAMPLES)), 512)
+        self.assertEqual(len(pick([rec(10 ** 7)] * 3, 64, runs_module.AGG_SAMPLES)), 1)       # one at least
+        sine = 8192 + 4000 * np.sin(2 * np.pi * 1234.2 * np.arange(32042) / 32768)   # no tie of two bins
+        thin = files_module.spectrum_db([sine])
+        with mock.patch.object(files_module, "SPECTRUM_POINTS", 10 ** 9):
+            whole = files_module.spectrum_db([sine])
+        self.assertEqual((len(whole["db"]), len(thin["db"]), len(thin["freq"])), (16385, 4097, 4097))
+        top, top_thin = int(np.argmax(whole["db"][1:])) + 1, int(np.argmax(thin["db"][1:])) + 1
+        self.assertEqual((thin["db"][top_thin], thin["freq"][top_thin]), (whole["db"][top], whole["freq"][top]))
+        self.assertEqual((thin["db"][0], thin["freq"][0]), (whole["db"][0], whole["freq"][0]))
+
+    def test_data_age(self):
+        self.assertEqual(runs_module.data_age((1000.0, 0), 500_000_000, 1003.0), 2.0)   # 1 s after the anchor
+        self.assertEqual(runs_module.data_age((1000.0, 0), 500_000_000, 1000.5), 0.0)   # never below 0
+        self.assertIsNone(runs_module.data_age(None, 5, 1003.0))
+        t = runs_module.opened_time("/x/run00301_file0003_20261224_152825.dat")
+        self.assertEqual(time.strftime("%Y%m%d_%H%M%S", time.localtime(t)), "20261224_152825")
+        self.assertAlmostEqual(t % 1, 0.5)
 
 
 class RunRecordTests(unittest.TestCase):
@@ -203,6 +352,23 @@ class WebTestCase(unittest.IsolatedAsyncioTestCase):
     async def run_state(self):
         r = await self.client.get("/api/state")
         return (await r.json())["run"]
+
+
+class LiveAggregateApiTests(WebTestCase):
+    async def test_agg_parameters(self):
+        await self.login("view1")
+        bad = await self.client.get("/api/live/waveforms", params={"board": 1, "agg": "median"})
+        self.assertEqual(bad.status, 400)
+        many = await self.client.get("/api/live/waveforms", params={"board": 1, "agg": "mean", "n": 65})
+        self.assertEqual(many.status, 400)
+        r = await self.client.get("/api/live/waveforms", params={"board": 1, "agg": "hist", "channels": "0,1"})
+        self.assertEqual(r.status, 200, await r.text())
+        view = await r.json()                                   # no run yet: nothing in the newest second
+        self.assertEqual([(c["ch"], c["present"], c["agg"]["count"]) for c in view["channels"]], [(0, False, 0), (1, False, 0)])
+        self.assertIsNone(view["data_age_s"])
+        plain = await (await self.client.get("/api/live/waveforms", params={"board": 1, "channels": "0"})).json()
+        self.assertIn("server_time", plain)
+        self.assertIsNone(plain["channels"][0]["age_s"])
 
 
 class RoleTests(WebTestCase):

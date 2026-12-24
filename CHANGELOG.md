@@ -8,6 +8,12 @@ the new version.
 
 ## Unreleased
 
+## v1.0.39 (2026-12-24)
+
+- The live plot shows the newest second (the user, 2026-12-24): every second the server makes each plot from the records of the run's newest second. *Average N* is the mean of the newest N records within it, *FFT* their mean power spectrum, *Histogram* the sample values of its records (at most 512 a channel), each new every second. Before, the page took one record of each channel a second, so a mean of 64 spanned a minute and a histogram grew from Restart on, and every sample of 8 channels went to the browser every second (`GET /api/live/waveforms?agg=mean|fft|hist&n=`; the page's numbers, as dsp.js made them, are kept: tests compare the two). A file is shown as before. Long records cost the server no more than short ones: a channel's mean or spectrum takes at most 262,144 samples of the newest second (8 records of 32,042 samples), its histogram at most 1,048,576, and a spectrum sends at most 4,096 frequencies (the highest of each group of neighbours, so a line still shows; a 32k-sample spectrum was 2 MB of JSON a second).
+- A line under the plot subtitle says how old the newest trigger shown is (live, while a run is going), from the board's trigger time put on the clock by when testDAQ opened the data file, plus half the request's round trip; from 5 s on it says the plots lag behind the run, in warning colour. A channel whose newest record is older than 5 s says so on its plot. The plain view's answer has the same numbers (`age_s`, `data_age_s`, `server_time`).
+- Pause keeps what is shown (the newest records, or the mean, FFT or histogram of the newest second); another plot type or average at Pause takes the newest again, as another board did. **Restart** is for a file only now (live, nothing is kept to start again). A measured range on a live mean is no longer cut to whole ADC counts.
+
 ## v1.0.38 (2026-12-24)
 
 - **Open…** on the Configuration page starts at / when the *folder of the configuration files* (Settings) is not set or not there; it started in the folder of the configuration loaded (the user, 2026-12-24). **Save as…** starts next to the file loaded only when **Save** may write it; when Save would refuse it (a run's record `testdaq.conf` in the save folder, a `NAME.conf` next to its `NAME.dat` or `NAME.root`, a file or folder the server may not write), it starts in the folder of the configuration files, or at /. The page asks the server, with Save's own checks (`GET /api/config/target`)

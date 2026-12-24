@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from xiaolab_daq_gui import __version__
-from xiaolab_daq_gui.core.daqconfig import (BASELINE_SAMPLES, CHANNELS, SAMPLE_NS, DaqConfig, data_folders, load_config,
+from xiaolab_daq_gui.core.daqconfig import (ADC_MAX, BASELINE_SAMPLES, CHANNELS, SAMPLE_NS, DaqConfig, data_folders, load_config,
                                              read_note)
 from xiaolab_daq_gui.core.eventbuild import cards_apart, event_window, group as group_events
 from xiaolab_daq_gui.core.livestats import TTT_SECONDS, LiveStats
@@ -83,26 +83,32 @@ def browse(path: str, hidden: bool = False) -> dict:
             "entries": entries[:BROWSE_LIMIT], "more": max(0, len(entries) - BROWSE_LIMIT)}
 
 
-def envelope(samples: np.ndarray, x0: int = 0, x1: int | None = None, bins: int = 800) -> dict:
+def envelope(samples: np.ndarray, x0: int = 0, x1: int | None = None, bins: int = 800,
+             decimals: int | None = None) -> dict:
     """The samples from x0 to x1 for a plot `bins` points wide.
 
     Short enough: every sample ("raw": sample k is at x0 + k). Longer: per bin of `step` samples its
     lowest and highest sample, in the order they come ("envelope": both at x0 + (k + 0.5) * step for bin
-    k), so that one sample out of thousands, a spike, still shows."""
+    k), so that one sample out of thousands, a spike, still shows. decimals: values rounded to so many decimals
+    (a mean of records, v1.0.39), else whole ADC counts."""
     n_all = len(samples)
     x0 = max(0, min(int(x0), n_all))
     x1 = n_all if x1 is None else max(x0, min(int(x1), n_all))
     part = np.asarray(samples[x0:x1])
     bins = max(16, min(int(bins), MAX_BINS))
     if len(part) <= 2 * bins:
-        return {"mode": "raw", "x0": x0, "step": 1, "y": part.astype(int).tolist()}
+        return {"mode": "raw", "x0": x0, "step": 1, "y": _values(part, decimals)}
     step = math.ceil(len(part) / bins)
     full = len(part) // step
     rows = part[:full * step].reshape(full, step)
     ys = [_ordered_extremes(rows)]
     if len(part) > full * step:                     # the last, shorter bin
         ys.append(_ordered_extremes(part[full * step:].reshape(1, -1)))
-    return {"mode": "envelope", "x0": x0, "step": step, "y": np.concatenate(ys).astype(int).tolist()}
+    return {"mode": "envelope", "x0": x0, "step": step, "y": _values(np.concatenate(ys), decimals)}
+
+
+def _values(a: np.ndarray, decimals: int | None) -> list:
+    return a.astype(int).tolist() if decimals is None else np.round(np.asarray(a, dtype=float), decimals).tolist()
 
 
 def _ordered_extremes(rows: np.ndarray) -> np.ndarray:
@@ -140,16 +146,18 @@ def measure(samples: np.ndarray, x0: int, x1: int, baseline: float) -> dict:
     part = np.asarray(samples[a:b], dtype=float)
     d = part - baseline
     k = int(np.argmax(np.abs(d)))
-    return {"x0": a, "x1": b, "n": b - a, "min": int(part.min()), "max": int(part.max()), "mean": float(part.mean()),
+    num = int if np.issubdtype(np.asarray(samples).dtype, np.integer) else float    # a mean of records: not whole
+    return {"x0": a, "x1": b, "n": b - a, "min": num(part.min()), "max": num(part.max()), "mean": float(part.mean()),
             "std": float(part.std()), "peak": float(d[k]), "peak_at": a + k, "area": float(d.sum() * SAMPLE_NS),
-            "first": int(part[0]), "last": int(part[-1]), "baseline": float(baseline)}
+            "first": num(part[0]), "last": num(part[-1]), "baseline": float(baseline)}
 
 
 def channel_view(record: Record | None, samples, enabled: bool, chid: int, trigger, full_length: int,
                  x0: int, x1: int | None, bins: int, lines: dict | None = None,
-                 span: tuple[int, int] | None = None, full: bool = False) -> dict:
+                 span: tuple[int, int] | None = None, full: bool = False, decimals: int | None = None) -> dict:
     """What a waveform plot shows for one channel; lines: reference_lines(); span: a range to measure; full: every
-    sample (at most MAX_FULL) instead of the thinned curve, for the page's own FFT, histograms and means."""
+    sample (at most MAX_FULL) instead of the thinned curve, for the page's own FFT, histograms and means;
+    decimals: samples that are a mean of records (v1.0.39), shown with so many decimals."""
     out = {"chid": chid, "ch": (chid - 10000) % 10, "enabled": enabled, "present": record is not None, "trigger": trigger,
            **(lines or {})}
     if record is None:
@@ -159,13 +167,63 @@ def channel_view(record: Record | None, samples, enabled: bool, chid: int, trigg
     if samples is not None and len(samples):
         s = np.asarray(samples)
         baseline = float(s[:BASELINE_SAMPLES].mean())
-        data = ({"mode": "raw", "x0": 0, "step": 1, "y": s[:MAX_FULL].astype(int).tolist(), "cut": len(s) > MAX_FULL}
-                if full else envelope(s, x0, x1, bins))
-        out.update(mean=float(s.mean()), std=float(s.std()), baseline=baseline,
-                   minimum=int(s.min()), maximum=int(s.max()), data=data)
+        data = ({"mode": "raw", "x0": 0, "step": 1, "y": _values(s[:MAX_FULL], decimals), "cut": len(s) > MAX_FULL}
+                if full else envelope(s, x0, x1, bins, decimals))
+        lowest, highest = (int(s.min()), int(s.max())) if decimals is None else (round(float(s.min()), decimals),
+                                                                                round(float(s.max()), decimals))
+        out.update(mean=float(s.mean()), std=float(s.std()), baseline=baseline, minimum=lowest, maximum=highest,
+                   data=data)
         if span is not None:
             out["measure"] = measure(s, span[0], span[1], baseline)
     return out
+
+
+def spectrum_db(arrays: list) -> dict | None:
+    """The mean power spectrum of records (newest first), as the page's FFT plot makes it (dsp.js powerSpectrum,
+    scaledPower, spectrumDb): each record's mean taken off, a Hann window over its m samples, zeros up to a power
+    of 2 (n), |X_k|^2 scaled by (4/m)^2 so that records of several lengths average, the mean over the records in
+    dB of full scale (a sine over the whole ADC range is 0 dBFS); freq in MHz. Only the records of the newest one's
+    n count, as in the page's Ring; records of 8 samples or fewer, none (the live plot of the newest second, v1.0.39).
+    More than SPECTRUM_POINTS frequencies (long records): of each group of neighbours the highest, so a line still shows."""
+    use = [np.asarray(a) for a in arrays if a is not None and len(a) > 8]
+    if not use:
+        return None
+    n = 1 << max(1, len(use[0]) - 1).bit_length()          # nextPow2(max(2, m)), as dsp.js
+    use = [a for a in use if 1 << max(1, len(a) - 1).bit_length() == n]
+    total = np.zeros(n // 2 + 1)
+    for m in sorted({len(a) for a in use}):
+        x = np.stack([a for a in use if len(a) == m]).astype(float)
+        x -= x.mean(axis=1, keepdims=True)
+        hann = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(m) / max(1, m - 1))
+        spec = np.fft.rfft(x * hann, n, axis=1)
+        total += (spec.real ** 2 + spec.imag ** 2).sum(axis=0) * (4 / m) ** 2
+    freq = np.arange(n // 2 + 1) / (n * SAMPLE_NS) * 1000
+    db = 20 * np.log10(np.maximum(np.sqrt(total / len(use)) / ((ADC_MAX + 1) / 2), 1e-12))
+    if len(db) - 1 > SPECTRUM_POINTS:             # 0 Hz (the page leaves it out) stays apart
+        step = -(-(len(db) - 1) // SPECTRUM_POINTS)
+        rows = np.concatenate([db[1:], np.full(-(len(db) - 1) % step, -np.inf)]).reshape(-1, step)
+        k = 1 + rows.argmax(axis=1) + step * np.arange(len(rows))
+        freq, db = np.concatenate([freq[:1], freq[k]]), np.concatenate([db[:1], db[k]])
+    return {"freq": np.round(freq, 4).tolist(), "db": np.round(db, 2).tolist(), "n": n, "count": len(use)}
+
+
+HIST_CODES = 4096       # ADC codes sent for a histogram at most: a wider spread joins codes into bins of `width`
+SPECTRUM_POINTS = 4096  # frequencies sent for a spectrum at most (records of 32k samples have 16k)
+
+
+def sample_histogram(arrays: list) -> dict | None:
+    """The sample values of records, counted per ADC code from lo (in bins of `width` codes when they spread over
+    more than HIST_CODES), as the page's histogram (dsp.js SampleHistogram) counts them, and their mean and σ
+    (v1.0.39)."""
+    use = [np.asarray(a) for a in arrays if a is not None and len(a)]
+    if not use:
+        return None
+    values = np.concatenate(use)
+    values = (np.rint(values) if values.dtype.kind == "f" else values).astype(np.int64)
+    lo, hi = int(values.min()), int(values.max())
+    width = max(1, -(-(hi - lo + 1) // HIST_CODES))
+    return {"lo": lo, "width": width, "counts": np.bincount((values - lo) // width).tolist(), "records": len(use),
+            "n": int(values.size), "mean": float(values.mean()), "std": float(values.std())}
 
 
 TTT_NS = 2.0            # ttt ticks
