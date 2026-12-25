@@ -1285,6 +1285,72 @@ class NoteTests(WebTestCase):
         self.assertEqual((await r.json())["note"], NOTE)
         self.assertEqual((await self.client.put("/api/note", json={"note": 5}, headers=CHANGE)).status, 400)
 
+    async def test_note_of_the_run_going(self):
+        """D1Q11 (v1.0.40): the Configuration page's note is for the next runs and no longer changes the run going;
+        the run going gets its own edit (PUT /api/run/note), its NAME.conf files follow with a line per edit, run.json
+        keeps the note at the start and every edit, testdaq.conf the note at the start; a restart keeps the edits."""
+        self.station.cfg.global_config.daqruntime = 10
+        await self.login("view1")
+        self.assertEqual((await self.client.put("/api/run/note", json={"note": "x"}, headers=CHANGE)).status, 403)
+        await self.logout()
+        await self.login("oper1")
+        self.assertEqual((await self.client.put("/api/run/note", json={"note": "x"}, headers=CHANGE)).status, 409)
+        r = await self.client.post("/api/run/start", json={"note": NOTE}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        run_dir = (await r.json())["run_dir"]
+
+        async def has_side_conf():
+            a = self.station.runs.active
+            return a is not None and bool(a.side_confs)
+        await self.wait(has_side_conf, 30, "the first NAME.conf")
+        conf = files_module.side_conf(self.station.runs.active.side_confs[0])
+        self.assertEqual(read_note(conf), NOTE)
+        r = await self.client.put("/api/note", json={"note": "next runs"}, headers=CHANGE)    # the next runs' note
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertEqual(((await self.run_state())["note"], read_note(conf)), (NOTE, NOTE))  # the run going keeps its own
+        self.assertEqual((await self.client.put("/api/run/note", json={"note": 5}, headers=CHANGE)).status, 400)
+        r = await self.client.put("/api/run/note", json={"note": "edited\nsecond line"}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertEqual((await r.json())["note"], "edited\nsecond line")
+        await self.client.put("/api/run/note", json={"note": "edited\nsecond line"}, headers=CHANGE)   # the same: no edit
+        state = await self.run_state()
+        self.assertEqual((state["note"], state["note_at_start"], state["note_edits"], state["note_editable"]),
+                         ("edited\nsecond line", NOTE, 1, "edited\nsecond line"))
+        self.assertEqual(read_note(conf), "edited\nsecond line")
+        with open(conf, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("# the note at the start: " + NOTE.replace("\n", " · "), text)
+        self.assertIn("# note edited ", text)
+        self.assertIn(" by oper1", text)
+        self.assertEqual(read_note(os.path.join(run_dir, "testdaq.conf")), NOTE)      # the record of the start
+        self.assertIn("edited the note of the run going", [a["action"] for a in self.station.activity_log])
+        self.assertEqual(self.station.run_note, "next runs")                  # the next runs' note: untouched
+        await self.client.close()                       # a restart while the run goes: the edits are kept
+        self.client = await self.start_server()
+        await self.login("oper1")
+        state = await self.run_state()
+        self.assertTrue(state["active"] and state["reattached"])
+        self.assertEqual((state["note"], state["note_at_start"], state["note_edits"]), ("edited\nsecond line", NOTE, 1))
+
+        async def ended():
+            return not (await self.run_state())["active"]
+        await self.wait(ended, 60, "the end of the run")
+        with open(os.path.join(run_dir, "run.json")) as f:
+            summary = json.load(f)
+        self.assertEqual((summary["note"], summary["note_at_start"]), ("edited\nsecond line", NOTE))
+        self.assertEqual([(e["by"], e["note"]) for e in summary["note_edits"]], [("oper1", "edited\nsecond line")])
+        self.assertEqual(read_note(conf), "edited\nsecond line")                      # the end kept the edit
+
+
+class RunNoteSuffixTests(unittest.TestCase):
+    def test_editable_part(self):
+        """A run of a sequence: the part of its note that can be edited is the note without the sequence's line."""
+        from xiaolab_daq_gui.web.runs import note_without_suffix, run_note
+        line = "sequence 20261225_085706: run 1 of 24 · repeat 1 of 24"
+        for note in ("", "LYSO at 100 ADC", "two\nlines", line):
+            self.assertEqual(note_without_suffix(run_note(note, line), line), note)
+            self.assertEqual(note_without_suffix(note, ""), note)
+
 
 def write_dat(path, recs, nsamps=4):
     """A .dat file of records (chid, ttt, tbusy), each nsamps samples of 8192."""

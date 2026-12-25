@@ -10,7 +10,12 @@ Every run gets its own folder in the save folder: testdaq.conf (the exact config
 testdaq.log (everything testDAQ printed), testdaq.pid / testdaq.exit (the wrapper's), and at the end run.json.
 Next to every data file NAME.dat goes NAME.conf: the same configuration with the note and what is known of the
 run, so that the settings stay with the data wherever they are copied (it is written when testDAQ opens the
-file, again when the note changes, and at the end of the run).
+file, again when the run's note is edited on the Run page, and at the end of the run).
+
+The note of the run going and the note of the next runs are two notes (D1Q11, v1.0.40): the Configuration page's
+note is for the runs started from now on; the run going keeps the note it started with until someone edits it on
+the Run page. run.json keeps both the note at the start and every edit (when, who, the new note); NAME.conf has the
+note as it is now and a line per edit; the run folder's testdaq.conf keeps the note at the start.
 
 A run without the .dat file (writeRawFile = 0) is shown live all the same: testDAQ writes its parts into a folder
 of the server's own (state folder/display_only/RUN), the live view reads them, each part is deleted once read (at
@@ -40,7 +45,8 @@ import numpy as np
 
 from xiaolab_daq_gui import __version__
 from xiaolab_daq_gui.core.daqconfig import (CHANNELS, SHELL_UNSAFE, ConfigError, DaqConfig, Problem, check_config,
-                                             load_config, new_run_folder, next_run_number, raw_folder, save_config)
+                                             clean_note, load_config, new_run_folder, next_run_number, raw_folder,
+                                             save_config)
 from xiaolab_daq_gui.core.livestats import LiveStats
 from xiaolab_daq_gui.core.rawstream import RawFollower, StreamError, read_samples, read_samples_many
 from xiaolab_daq_gui.core.system import disk_free, running_programs
@@ -88,6 +94,8 @@ class Active:
     last_poll: float = 0.0
     problems: list = field(default_factory=list)
     note: str = ""                                      # the note of this run (it may be edited while it goes)
+    note_at_start: str = ""                             # the note it started with (D1Q11)
+    note_edits: list = field(default_factory=list)      # each edit on the Run page: {"at", "by", "note"}
     side_confs: list = field(default_factory=list)      # the data files that have their NAME.conf
     note_suffix: str = ""                               # a run of a sequence: the line after the note
     extra: dict = field(default_factory=dict)           # a run of a sequence: {"sequence": ...} for run.json
@@ -197,6 +205,16 @@ def run_note(note: str, suffix: str) -> str:
     if not suffix:
         return note
     return f"{note.rstrip()}\n{suffix}" if note.strip() else suffix
+
+
+def note_without_suffix(note: str, suffix: str) -> str:
+    """The part of a run's note that can be edited: the note without the sequence's line (run_note's inverse)."""
+    if suffix and note == suffix:
+        return ""
+    return note[:-len(suffix) - 1] if suffix and note.endswith("\n" + suffix) else note
+
+
+NOTE_EDITS_MAX = 100        # edits of one run's note
 
 
 def remove_folder(path: str) -> str:
@@ -334,7 +352,8 @@ class RunManager:
             proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=run_dir,
                                     env=env, start_new_session=True)
         self._begin(Active(run_dir, cfg, daq, time.time(), user, sim, proc.pid, OutputParser(cfg),
-                           LiveStats(cfg), proc=proc, note=note_text, note_suffix=note_suffix, extra=dict(extra or {}),
+                           LiveStats(cfg), proc=proc, note=note_text, note_at_start=note_text, note_suffix=note_suffix,
+                           extra=dict(extra or {}),
                            display_dir=display_dir))
         self._write_current(self.active)
         st.activity(user, "started a run", run_dir + (f" ({note_suffix})" if note_suffix else "")
@@ -358,6 +377,7 @@ class RunManager:
         write_atomic(self._current_file(), json.dumps({"run_dir": a.run_dir, "wrapper_pid": a.wrapper_pid,
                                                        "started": a.started, "started_by": a.started_by,
                                                        "simulator": a.simulator, "command": a.command, "note": a.note,
+                                                       "note_at_start": a.note_at_start, "note_edits": a.note_edits,
                                                        "note_suffix": a.note_suffix, "extra": a.extra,
                                                        "stop_sent_at": a.stop_sent_at, "stopped_by": a.stopped_by,
                                                        "display_dir": a.display_dir}))
@@ -372,6 +392,9 @@ class RunManager:
                   + (" (simulator)" if a.simulator else "")]
         if end:
             header.append(end)
+        if a.note_edits:                    # the note below is the edited one: what it was, and who changed it when
+            header.append("the note at the start: " + (a.note_at_start.replace("\n", " · ") or "(none)"))
+            header += [f"note edited {e['at']} by {e['by']}" for e in a.note_edits]
         path = side_conf(data_path)
         try:
             save_config(a.cfg, path, note=a.note, header=header, origin=f"XIAOLAB DAQ v{__version__}")
@@ -383,16 +406,24 @@ class RunManager:
         if data_path not in a.side_confs:
             a.side_confs.append(data_path)
 
-    def note_changed(self) -> None:
-        """The note was edited: the run going takes it, and its saved copies follow."""
-        a = self.active
-        if a is None or a.note == run_note(self.station.run_note, a.note_suffix):
-            return
-        a.note = run_note(self.station.run_note, a.note_suffix)
+    def edit_note(self, user: str, note: str) -> str:
+        """The note of the run going, edited on the Run page (D1Q11): this run takes it (a run of a sequence keeps
+        its sequence line after it), its NAME.conf files follow, and the edit is kept (run.json, NAME.conf). The
+        note of the next runs (the Configuration page's) stays as it is. Returns the run's note."""
+        a = self._need_active()
+        text = run_note(clean_note(note), a.note_suffix)
+        if text == a.note:
+            return a.note
+        if len(a.note_edits) >= NOTE_EDITS_MAX:
+            raise RunError(f"the note of this run was edited {NOTE_EDITS_MAX} times already")
+        a.note = text
+        a.note_edits.append({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "by": user, "note": text})
         for data_path in list(a.side_confs):
             self._write_side_conf(a, data_path)
         self._write_current(a)
+        self.station.activity(user, "edited the note of the run going", a.run_dir)
         self.publish_state()
+        return a.note
 
     # ---- during a run ----
     def stop(self, user: str) -> None:
@@ -715,6 +746,7 @@ class RunManager:
         for data_path in list(a.side_confs):
             self._write_side_conf(a, data_path, end)
         summary = {"run_folder": a.run_dir, "gui_version": __version__, "command": a.command, "note": a.note,
+                   "note_at_start": a.note_at_start, "note_edits": a.note_edits,
                    "config_files": [side_conf(p) for p in a.side_confs],
                    "started": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(a.started)),
                    "ended": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ended_at)), "started_by": a.started_by,
@@ -807,7 +839,10 @@ class RunManager:
         boards = [{"index": i, "brdID": b.brdID, "address": b.address, "master": i == 0, "state": "closed",
                    "message": "", "fw": ""} for i, b in enumerate(cfg.boards)]
         self.last = {"active": False, "run_dir": newest, "started": started, "started_by": s.get("started_by") or "?",
-                     "note": s.get("note") or "", "cards": cards_of(cfg),
+                     "note": s.get("note") or "", "note_at_start": s["note_at_start"] if isinstance(s.get("note_at_start"), str)
+                     else s.get("note") or "",
+                     "note_edits": len(s["note_edits"]) if isinstance(s.get("note_edits"), list) else 0,
+                     "cards": cards_of(cfg),
                      "simulator": bool(s.get("simulator")), "phase": s.get("phase", "finished"), "boards": boards,
                      "t": cfg.global_config.daqruntime if s.get("phase") == "finished" and not s.get("stop_requested") else 0,
                      "runtime": cfg.global_config.daqruntime, "bandwidth": None, "events": s.get("events", 0),
@@ -842,6 +877,10 @@ class RunManager:
         a = Active(run_dir, cfg, info.get("command", []), info.get("started", time.time()), info.get("started_by", ""),
                    bool(info.get("simulator")), int(info.get("wrapper_pid") or 0), OutputParser(cfg), LiveStats(cfg),
                    reattached=True, note=info.get("note") or "", note_suffix=str(info.get("note_suffix") or ""),
+                   note_at_start=str(info["note_at_start"]) if isinstance(info.get("note_at_start"), str)
+                   else info.get("note") or "",       # a run started before v1.0.40: its note then
+                   note_edits=[e for e in info.get("note_edits") or [] if isinstance(e, dict)]
+                   if isinstance(info.get("note_edits"), list) else [],
                    extra=info["extra"] if isinstance(info.get("extra"), dict) else {},
                    display_dir=str(info.get("display_dir") or ""))
         if isinstance(info.get("stop_sent_at"), (int, float)):
@@ -874,7 +913,8 @@ class RunManager:
                     size = None
             files.append({"path": path, "size": size})
         out = {"active": not final, "run_dir": a.run_dir, "started": a.started, "started_by": a.started_by, "note": a.note,
-               "simulator": a.simulator, "phase": s.phase, "boards": [asdict(b) for b in s.boards], "t": s.t,
+               "note_editable": note_without_suffix(a.note, a.note_suffix), "note_at_start": a.note_at_start,
+               "note_edits": len(a.note_edits), "simulator": a.simulator, "phase": s.phase, "boards": [asdict(b) for b in s.boards], "t": s.t,
                "runtime": a.cfg.global_config.daqruntime, "bandwidth": _nan_none(s.bandwidth),
                "bandwidth_point": a.bandwidth[-1] if a.bandwidth else None, "events": s.events,
                "data_files": [] if a.display_dir else files, "display_only": bool(a.display_dir),

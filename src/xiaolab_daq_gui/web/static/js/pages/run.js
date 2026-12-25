@@ -82,9 +82,13 @@ export function runPage(root, app) {
   const timeText = h("span.num.text2");
   const bar = h("div.progress", h("span", { style: "width:0%" }));
   const result = h("div");
-  const noteText = h("span.run-note-text"), noteLabel = h("b.small");
-  const noteLine = h("div.row.nowrap.run-note", icon("file"), noteLabel, noteText,
-                     app.can("control") ? h("a.small", { href: "#config", title: t("The note is on the Configuration page") }, t("edit")) : null);
+  // the note of the run going (edit: that run only, D1Q11), else the next run's (edit: on the Configuration page)
+  const noteText = h("span.run-note-text"), noteLabel = h("b.small"), noteEdited = h("span.small.text2.hidden");
+  const noteToConfig = h("a.small", { href: "#config", title: t("The note is on the Configuration page") }, t("edit"));
+  const noteEditRun = h("a.small.hidden", { href: "#", title: t("Edit the note of this run (the next runs keep the Configuration page's note)"),
+                                            onclick: (e) => { e.preventDefault(); editRunNote(); } }, t("edit"));
+  const noteLine = h("div.row.nowrap.run-note", icon("file"), noteLabel, noteText, noteEdited,
+                     app.can("control") ? [noteToConfig, noteEditRun] : null);
   page.appendChild(h("div.card.run-bar",
     h("div.card-body.stack",
       h("div.row", linksBtn, h("span.sep"), startBtn, seqBtn, stopBtn, killBtn, h("span.sep"), phase, who, h("span.spacer"), timeText,
@@ -244,7 +248,13 @@ export function runPage(root, app) {
     setText(noteLabel, active ? t("Note:") : t("Note for the next run:"));
     setText(noteText, note.replace(/\s*\n\s*/g, " · "));
     noteText.title = note;
-    noteLine.classList.toggle("hidden", !note);
+    const edits = active ? r.note_edits || 0 : 0;
+    setText(noteEdited, edits ? t("(edited {n}×)", { n: edits }) : "");
+    noteEdited.title = edits ? t("The note at the start: {note}", { note: r.note_at_start || "—" }) : "";
+    noteEdited.classList.toggle("hidden", !edits);
+    noteToConfig.classList.toggle("hidden", Boolean(active));
+    noteEditRun.classList.toggle("hidden", !active);
+    noteLine.classList.toggle("hidden", !note && !(active && app.can("control")));
     showSequence(seq);
     // cards
     const states = shown ? shown.boards || [] : [];
@@ -374,6 +384,22 @@ export function runPage(root, app) {
     try {
       await post("/api/run/start", { note: noteBox.value });
       toast(t("Run started"), "ok");
+    } catch (err) { fail(err); }
+  }
+
+  // the note of the run going: that run only (its NAME.conf files follow, run.json keeps every edit); the next runs
+  // keep the Configuration page's note (D1Q11)
+  async function editRunNote() {
+    const r = app.state.run;
+    if (!r || !r.active) return;
+    const box = h("textarea.input.note-input", { rows: "4", maxlength: "4000", "aria-label": t("Note of this run") });
+    box.value = r.note_editable ?? r.note ?? "";
+    const lines = [h("div.field", h("label", t("The note of the run going: its NAME.conf files take the new note, and run.json keeps the note at the start and every edit. The next runs keep the note of the Configuration page.")), box),
+      r.note !== box.value ? h("p.hint", { style: "margin:0" }, t("The sequence's line stays after it.")) : null];
+    if (!(await confirmDialog(t("Edit the note of this run"), lines, t("Save")))) return;
+    try {
+      await put("/api/run/note", { note: box.value });
+      toast(t("Note of this run saved"), "ok");
     } catch (err) { fail(err); }
   }
 

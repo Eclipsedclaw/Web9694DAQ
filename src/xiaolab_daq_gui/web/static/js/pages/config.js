@@ -108,7 +108,8 @@ export function configPage(root, app) {
   let version = app.state.config.version;         // its version
   let timer = null;                               // an edit waiting to go (400 ms after the last)
 
-  // ---- the note: kept with the configuration (in its file) and with every run (next to its data) ----
+  // ---- the note of the next runs: kept with the configuration (in its file) and with every run started from now on
+  // (next to its data); the run going keeps its own, edited on the Run page (D1Q11) ----
   let noteTimer = null;
   const noteInput = h("textarea.input.note-input", { rows: "3", maxlength: "4000", disabled: !can, "aria-label": t("Note"),
                       placeholder: can ? t("What these runs are about: the source and where it is, high voltage, cables, what is being tested…") : "",
@@ -116,7 +117,7 @@ export function configPage(root, app) {
   noteInput.value = app.state.config.note || "";
   top.insertBefore(h("div.card", { style: "margin-bottom:12px" },
     h("div.card-head", h("h2.card-title", t("Note")),
-      h("span.card-sub", t("Kept with the configuration (Save writes it into the file) and with every run: in its run folder, and next to each of its data files as NAME.conf"))),
+      h("span.card-sub", t("The note of the next runs: kept with the configuration (Save writes it into the file) and with every run started from now on, in its run folder and next to each of its data files as NAME.conf. A run going keeps its own note: edit that on the Run page."))),
     h("div.card-body", noteInput)), form);
   let inputs = {};                    // where (as in the check) -> input, for marking what testDAQ would refuse
 

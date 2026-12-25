@@ -430,6 +430,15 @@ async def run_start(request):
 
 
 @api("operator")
+async def run_note_edit(request):
+    """The note of the run going, edited on the Run page (D1Q11); the next runs' note stays as it is."""
+    data = await body(request)
+    if not isinstance(data.get("note"), str):
+        raise ValueError("note must be text")
+    return {"note": request.app["station"].runs.edit_note(request["user"], data["note"])}
+
+
+@api("operator")
 async def run_stop(request):
     """Stop: the run going, and a run sequence too (else it would start its next run)."""
     st: Station = request.app["station"]
@@ -867,6 +876,7 @@ def create_app(station: Station | None = None) -> web.Application:
     r.add_post("/api/run/start", run_start)
     r.add_post("/api/run/stop", run_stop)
     r.add_post("/api/run/kill", run_kill)
+    r.add_put("/api/run/note", run_note_edit)
     r.add_post("/api/sequence/plan", sequence_plan)
     r.add_post("/api/sequence/start", sequence_start)
     r.add_post("/api/sequence/stop", sequence_stop)

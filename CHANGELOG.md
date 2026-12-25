@@ -8,6 +8,11 @@ the new version.
 
 ## Unreleased
 
+## v1.0.40 (2026-12-26)
+
+- Two notes instead of one (the user's choice for D1Q11 / T8, 2026-12-24: options b and c). The note on the Configuration page is the note of the **next** runs: editing it no longer changes the run going (until now its `NAME.conf` files and `run.json` took every edit, while the page said "for the next run"). The run going keeps the note it started with until someone edits it on the Run page: **edit** beside the note in the run bar opens that run's note (a run of a sequence keeps its sequence line after it; `PUT /api/run/note`, operators). Each edit is kept: `run.json` has `note_at_start` and `note_edits` (when, who, the new note), each `NAME.conf` has the note as it is now plus a line with the note at the start and one per edit, the run folder's `testdaq.conf` keeps the note at the start, and the activity log says "edited the note of the run going". The run bar shows *(edited N×)* with the note at the start as its tip. A server restart during the run keeps the edits. At most 100 edits per run.
+- Two notes instead of one (D1Q11): the Configuration page's note is for the next runs; the run going is edited on the Run page, and run.json and NAME.conf keep the note at the start and every edit
+
 ## v1.0.39 (2026-12-24)
 
 - The live plot shows the newest second (the user, 2026-12-24): every second the server makes each plot from the records of the run's newest second. *Average N* is the mean of the newest N records within it, *FFT* their mean power spectrum, *Histogram* the sample values of its records (at most 512 a channel), each new every second. Before, the page took one record of each channel a second, so a mean of 64 spanned a minute and a histogram grew from Restart on, and every sample of 8 channels went to the browser every second (`GET /api/live/waveforms?agg=mean|fft|hist&n=`; the page's numbers, as dsp.js made them, are kept: tests compare the two). A file is shown as before. Long records cost the server no more than short ones: a channel's mean or spectrum takes at most 262,144 samples of the newest second (8 records of 32,042 samples), its histogram at most 1,048,576, and a spectrum sends at most 4,096 frequencies (the highest of each group of neighbours, so a line still shows; a 32k-sample spectrum was 2 MB of JSON a second).

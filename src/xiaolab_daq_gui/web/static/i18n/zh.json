@@ -165,7 +165,7 @@
  "Job queued: {title}": "任务已排队：{title}",
  "Jobs": "任务",
  "Keep the newest record of each channel shown: zoom and Measure then work on that copy until Pause again": "保留每个显示通道的最新记录：在再次按暂停之前，缩放和测量都作用于这份副本",
- "Kept with the configuration (Save writes it into the file) and with every run: in its run folder, and next to each of its data files as NAME.conf": "与配置一起保存（“保存”会把它写入配置文件），并随每次运行保存：在运行文件夹中，以及每个数据文件旁的 NAME.conf 中",
+ "The note of the next runs: kept with the configuration (Save writes it into the file) and with every run started from now on, in its run folder and next to each of its data files as NAME.conf. A run going keeps its own note: edit that on the Run page.": "下次及以后运行的备注：与配置一起保存（“保存”会把它写入配置文件），并随此后开始的每次运行保存在其运行文件夹中，以及每个数据文件旁的 NAME.conf 中。正在进行的运行保留自己的备注：请在运行页面编辑它。",
  "Kill": "强制终止",
  "Kill testDAQ": "强制终止 testDAQ",
  "Language": "语言",
@@ -783,5 +783,14 @@
  "×16 ns": "×16 ns",
  "×2 samples": "×2 个采样点",
  "Δt to previous (ms)": "与上一个的间隔 (ms)",
- "… and {n} more": "… 还有 {n} 次"
+ "… and {n} more": "… 还有 {n} 次",
+ "Edit the note of this run (the next runs keep the Configuration page's note)": "编辑本次运行的备注（之后的运行仍使用配置页面的备注）",
+ "(edited {n}×)": "（已编辑 {n} 次）",
+ "The note at the start: {note}": "开始时的备注：{note}",
+ "Note of this run": "本次运行的备注",
+ "The note of the run going: its NAME.conf files take the new note, and run.json keeps the note at the start and every edit. The next runs keep the note of the Configuration page.": "正在进行的运行的备注：其 NAME.conf 文件采用新备注，run.json 保留开始时的备注和每一次编辑。之后的运行仍使用配置页面的备注。",
+ "The sequence's line stays after it.": "运行序列的那一行保留在其后。",
+ "Edit the note of this run": "编辑本次运行的备注",
+ "Note of this run saved": "本次运行的备注已保存",
+ "edited the note of the run going": "编辑了正在进行的运行的备注"
 }

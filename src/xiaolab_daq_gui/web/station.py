@@ -263,7 +263,8 @@ class Station:
         self._config_changed()
 
     def set_note(self, note: str, user: str) -> None:
-        """The note of the next runs (and of the run going: its saved copies follow)."""
+        """The note of the next runs. The run going keeps its own: that one is edited on the Run page
+        (runs.edit_note, D1Q11; before v1.0.40 this note also changed the run going)."""
         note = clean_note(note)
         if note == self.run_note:
             return
@@ -272,7 +273,6 @@ class Station:
         if now - self._edit_logged.get(f"note {user}", 0) > 300:
             self._edit_logged[f"note {user}"] = now
             self.activity(user, "edited the note")
-        self.runs.note_changed()
         self._config_changed()
 
     def save_target(self, path: str) -> str:
