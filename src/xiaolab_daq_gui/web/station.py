@@ -18,10 +18,10 @@ from collections import deque
 from dataclasses import asdict, fields
 
 from xiaolab_daq_gui import __version__
-from xiaolab_daq_gui.core.daqconfig import (CHANNELS, CTRL_MODES, GLOBAL_SPECS, IP_PREFIX, MODE_USES, THRESHOLD_SPEC,
-                                            TRIG_MODES, BoardConfig, ConfigError, DaqConfig, GlobalConfig,
-                                            check_config, clean_note, load_config, raw_folder, read_note,
-                                            save_config)
+from xiaolab_daq_gui.core.daqconfig import (CHANNELS, CTRL_MODES, GLOBAL_SPECS, IP_PREFIX, MODE_USES, PULSE_LIM_SPEC,
+                                            THRESHOLD_SPEC, TRIG_MODES, BoardConfig, ConfigError, DaqConfig,
+                                            GlobalConfig, check_config, clean_note, load_config, pulse_lim_value,
+                                            raw_folder, read_note, save_config)
 from xiaolab_daq_gui.core.system import memory
 from xiaolab_daq_gui.web.accounts import Accounts, Sessions
 from xiaolab_daq_gui.web.converter import RootConverter
@@ -94,7 +94,8 @@ def config_from_dict(data: dict) -> DaqConfig:
                 raise ConfigError(f"{where}.IP must be text such as 63.19")
             boards.append(BoardConfig(_whole(b["brdID"], f"{where}.brdID"), str(b["IP"]).strip(),
                                       _whole(b.get("channelenable", 0xFF), f"{where}.channelenable"),
-                                      _whole(b.get("pulsePolarity", 0), f"{where}.pulsePolarity"), thresholds))
+                                      _whole(b.get("pulsePolarity", 0), f"{where}.pulsePolarity"), thresholds,
+                                      pulse_lim_value(b.get("pulse_lim"), f"{where}.pulse_lim")))   # null: not set
     except KeyError as err:
         raise ConfigError(f"not a configuration: {err} is missing") from err
     except (TypeError, AttributeError) as err:
@@ -245,6 +246,7 @@ class Station:
                 "window_samples": cfg.window_samples, "bytes_per_trigger": cfg.bytes_per_trigger(),
                 "enabled_channels": cfg.enabled_channel_count(),
                 "specs": {k: asdict(v) for k, v in GLOBAL_SPECS.items()}, "threshold_spec": asdict(THRESHOLD_SPEC),
+                "pulse_lim_spec": asdict(PULSE_LIM_SPEC),
                 "trig_modes": TRIG_MODES, "ctrl_modes": CTRL_MODES,
                 "mode_uses": {k: sorted(v) for k, v in MODE_USES.items()}, "ip_prefix": IP_PREFIX,
                 "max_boards": MAX_BOARDS, "channels": CHANNELS}

@@ -17,9 +17,10 @@ import numpy as np
 
 import xiaolab_daq_gui
 from xiaolab_daq_gui import __version__
-from xiaolab_daq_gui.core.daqconfig import (BoardConfig, DaqConfig, check_config, clean_note, config_from_text,
-                                            config_to_text, data_folders, load_config, new_run_folder, next_run_number,
-                                            note_from_text, parse_libconfig, save_config, valid_ip_suffix)
+from xiaolab_daq_gui.core.daqconfig import (BoardConfig, ConfigError, DaqConfig, check_config, clean_note,
+                                            config_from_text, config_to_text, data_folders, load_config,
+                                            new_run_folder, next_run_number, note_from_text, parse_libconfig,
+                                            read_note, save_config, valid_ip_suffix)
 from xiaolab_daq_gui.core.livestats import LiveStats
 from xiaolab_daq_gui.core import rootfile
 from xiaolab_daq_gui.core.rawstream import HEADER, RawFollower, index_file, parse_records, read_samples
@@ -37,6 +38,27 @@ RAW2ROOT = os.path.join(WORKSPACE, "ad9694daqtrigchain", "build", "raw2root_new"
 TMP = os.environ.get("XIAOLAB_DAQ_TEST_TMP", tempfile.gettempdir())
 APP = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(xiaolab_daq_gui.__file__))))  # tested folder
 VERSION_SH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "version.sh")
+# lab run 470's NAME.conf (no pulse_lim; folder and user names replaced), and that file loaded and saved by v1.0.40
+LAB_CONF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "lab_run00470.conf")
+LAB_SAVED_V1040 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "lab_run00470_saved_by_v1040.conf")
+
+
+def pulse_lim_lines(text: str) -> tuple[dict, int]:
+    """The pulse_lim lines of a configuration's text: {brdID: the lines in its board group}, and how many lie outside
+    every board group."""
+    groups = re.findall(r"^\{[^\n]*\n(.*?)^\}", text[text.index("board_config"):], flags=re.M | re.S)
+    inside = {int(re.search(r"^\s*brdID\s*=\s*(\d+);", g, flags=re.M).group(1)):
+              re.findall(r"^\s*pulse_lim\b.*$", g, flags=re.M) for g in groups}
+    return inside, len(re.findall(r"^\s*pulse_lim\b", text, flags=re.M)) - sum(map(len, inside.values()))
+
+
+def lab_conf_with_pulse_lim(value: str, brd: int = 8) -> str:
+    """The lab file with pulse_lim written by hand into board brd's group (blanks around =, a comment)."""
+    with open(LAB_CONF, encoding="utf-8") as f:
+        text, n = re.subn(rf"^(\s*)brdID={brd};", rf"\g<0>\n\1pulse_lim = {value};   # by hand", f.read(), count=1,
+                          flags=re.M)
+    assert n == 1
+    return text
 
 
 class ConfigTests(unittest.TestCase):
@@ -99,6 +121,72 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse([p for p in check_config(cfg, check_paths=False) if "never trigger" in p.message])
         cfg.boards[0].thresholds[2] = 70000
         self.assertIn("outside [0, 65535]", [p for p in check_config(cfg, check_paths=False) if p.level == "error"][0].message)
+
+
+class RecordLimitTests(unittest.TestCase):
+    """pulse_lim, a board's record limit (card D5Q7): optional, kept in its board's group only, a whole number from
+    1200 to 32500; a file without it is saved exactly as before."""
+
+    def setUp(self):
+        os.makedirs(TMP, exist_ok=True)
+        self.root = tempfile.mkdtemp(dir=TMP)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    @staticmethod
+    def read(path):
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_without_it_saved_as_before(self):
+        """A file without pulse_lim (lab run 470) loads and saves as v1.0.40 saved it, byte for byte but the time."""
+        cfg, notes = load_config(LAB_CONF)
+        self.assertEqual(notes, [])
+        self.assertEqual([b.pulse_lim for b in cfg.boards], [None] * 8)
+        path = os.path.join(self.root, "saved.conf")
+        save_config(cfg, path, note=read_note(LAB_CONF))                    # as Save on the Configuration page
+        new, old = self.read(path), self.read(LAB_SAVED_V1040)
+        self.assertNotIn("pulse_lim", new)
+        stamp = r" on \d{4}-\d\d-\d\d \d\d:\d\d:\d\d\n"
+        self.assertEqual(re.sub(stamp, "\n", new, count=1), re.sub(stamp, "\n", old, count=1))
+
+    def test_kept_in_its_board_only(self):
+        """pulse_lim=2000 in board 8's group; another board's threshold changed; saved: exactly one line
+        pulse_lim=2000; in board 8's group and none anywhere else, and it is the only line added."""
+        src = os.path.join(self.root, "lab.conf")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(lab_conf_with_pulse_lim("2000"))
+        cfg, notes = load_config(src)
+        self.assertEqual(notes, [])
+        self.assertEqual({b.brdID: b.pulse_lim for b in cfg.boards}, {**dict.fromkeys(range(1, 8)), 8: 2000})
+        cfg.board_by_id(1).thresholds[0] = 450                              # another setting of another board
+        path = os.path.join(self.root, "saved.conf")
+        save_config(cfg, path, note=read_note(src))
+        text = self.read(path)
+        line = "    " + "pulse_lim=2000;".ljust(34) + "# record limit, pairs of samples; library default 32500"
+        self.assertEqual(pulse_lim_lines(text), ({**{n: [] for n in range(1, 8)}, 8: [line]}, 0))
+        self.assertEqual(len(re.findall(r"^\s*pulse_lim=2000;", text, flags=re.M)), 1)
+        self.assertEqual(load_config(path)[0], cfg)                         # the threshold too
+        cfg.board_by_id(8).pulse_lim = None                                 # the same file without it: one line less
+        self.assertEqual(text.split("\n", 1)[1].replace(line + "\n", ""),
+                         config_to_text(cfg, note=read_note(src)).split("\n", 1)[1])
+
+    def test_refused_values(self):
+        """Out of range, a decimal, text or true are refused with the place (testDAQ would stop at the first two and
+        pass over the others without a word, so the board would keep 32500); 1200, 32500 and hex are taken."""
+        for value in ("1199", "32501", "0", "-2000", "2000.0", "2e3", '"abc"', '"2000"', "true", "abc"):
+            with self.subTest(value=value):
+                with self.assertRaises(ConfigError) as caught:
+                    config_from_text(lab_conf_with_pulse_lim(value))
+                if value != "abc":                      # not libconfig at all: the parser names the line
+                    self.assertIn("board 8.pulse_lim", str(caught.exception))
+        for value, number in (("1200", 1200), ("32500", 32500), ("0x7D0", 2000)):
+            self.assertEqual(config_from_text(lab_conf_with_pulse_lim(value))[0].board_by_id(8).pulse_lim, number)
+        cfg = config_from_text(lab_conf_with_pulse_lim("2000"))[0]
+        self.assertFalse([p for p in check_config(cfg, check_paths=False) if "pulse_lim" in p.where])
+        cfg.board_by_id(8).pulse_lim = 1199                     # set by the program: the check stops the run
+        self.assertIn("board 8.pulse_lim", {p.where for p in check_config(cfg, check_paths=False) if p.level == "error"})
 
 
 @unittest.skipUnless(os.path.exists(RUN00001) and os.path.exists(USER_CONF), "run00001 not here")

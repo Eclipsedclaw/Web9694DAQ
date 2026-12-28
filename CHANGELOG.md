@@ -8,6 +8,11 @@ the new version.
 
 ## Unreleased
 
+## v1.0.41 (2026-12-28)
+
+- Optional per-board record limit pulse_lim (card D5Q7)
+- The record limit `pulse_lim` (pairs of samples) is an optional setting of each board: a testDAQ that knows it writes it into that board in place of the board library's 32500 (2000 gave records of 3990 samples); a testDAQ without it ignores the line. The Configuration page has a field *Record limit (pulse_lim)* in each board's card; empty (the default) means no `pulse_lim` in the file. Opening, the page's edits, Save, and every run's `testdaq.conf` and `NAME.conf` keep it in that board's group (`pulse_lim=2000;`): until now the page dropped every setting it did not know. Only whole numbers from 1200 to 32500 are taken: a value out of range, with a decimal point (2000.0), in quotes or `true` is refused when a file is opened and when the page sends it (`PUT /api/config`, 400); the page marks such a value in its field and does not send it. A configuration without `pulse_lim` is written byte for byte as before (tests: a lab run's file against the v1.0.40 writer; the API round trip; a run and a sequence run)
+
 ## v1.0.40 (2026-12-26)
 
 - Two notes instead of one (the user's choice for D1Q11 / T8, 2026-12-24: options b and c). The note on the Configuration page is the note of the **next** runs: editing it no longer changes the run going (until now its `NAME.conf` files and `run.json` took every edit, while the page said "for the next run"). The run going keeps the note it started with until someone edits it on the Run page: **edit** beside the note in the run bar opens that run's note (a run of a sequence keeps its sequence line after it; `PUT /api/run/note`, operators). Each edit is kept: `run.json` has `note_at_start` and `note_edits` (when, who, the new note), each `NAME.conf` has the note as it is now plus a line with the note at the start and one per edit, the run folder's `testdaq.conf` keeps the note at the start, and the activity log says "edited the note of the run going". The run bar shows *(edited N×)* with the note at the start as its tip. A server restart during the run keeps the edits. At most 100 edits per run.

@@ -39,6 +39,10 @@ Some of it is not in the comments of `testdaq.conf`; it comes from `testDAQ.cpp`
   prints which (`multi-thread reading: N board threads and a writer thread` or `single-thread reading: …`); a
   testDAQ built before 2026-12-16 ignores the key. In both modes damaged data (`wrong eventSize`) or a data file that
   cannot be made now end the run like Stop (file and boards closed, exit code 1); before, testDAQ quit at once.
+- **The record limit** (`pulse_lim` in a board's group, optional, card D5Q7). The board library writes 32500 (pairs of
+  samples) into every board; a testDAQ that knows `pulse_lim` writes the board's own value instead (2000 gave records
+  of 3990 samples, 8 µs), and one without it ignores the key. Without the key (an empty field on the page, the
+  default) the file has no such line. Only whole numbers from 1200 to 32500 are taken.
 
 ## The files of a run
 

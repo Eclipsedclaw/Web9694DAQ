@@ -792,5 +792,9 @@
  "The sequence's line stays after it.": "运行序列的那一行保留在其后。",
  "Edit the note of this run": "编辑本次运行的备注",
  "Note of this run saved": "本次运行的备注已保存",
- "edited the note of the run going": "编辑了正在进行的运行的备注"
+ "edited the note of the run going": "编辑了正在进行的运行的备注",
+ "Record limit (pulse_lim)": "记录长度上限（pulse_lim）",
+ "pairs of samples, {lo}–{hi}; empty: the board library's 32500": "单位为采样点对，{lo}–{hi}；留空：使用板卡库的 32500",
+ "The record limit must be a whole number from {lo} to {hi}, or empty": "记录长度上限必须是 {lo} 到 {hi} 之间的整数，或留空",
+ "A record ends after this many pairs of samples: 2000 gives records of 3990 samples (8 µs). Empty: no pulse_lim in the .conf, so the board library's 32500. A testDAQ without this setting ignores it.": "记录在这么多个采样点对之后结束：2000 给出 3990 个采样点（8 µs）的记录。留空：.conf 中没有 pulse_lim，即使用板卡库的 32500。不支持此设置的 testDAQ 会忽略它。"
 }

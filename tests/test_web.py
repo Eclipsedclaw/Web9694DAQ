@@ -38,6 +38,7 @@ from xiaolab_daq_gui.web import converter as converter_module
 from xiaolab_daq_gui.web.files import DataFiles, RunRecords, envelope, measure, reference_lines
 from xiaolab_daq_gui.web.settings import PROJECT, ServerSettings, load_settings, save_settings
 from xiaolab_daq_gui.web.station import Station, default_config
+from tests.test_core import lab_conf_with_pulse_lim, pulse_lim_lines
 
 TMP = os.environ.get("XIAOLAB_DAQ_TEST_TMP", os.path.join(os.path.dirname(__file__), "..", ".test_tmp"))
 # real data and programs, when present: in XIAOLAB_DAQ_WORKSPACE, else in the folder above this one
@@ -1407,6 +1408,93 @@ class ConfigEditTests(WebTestCase):
             status, body = await self.put("/api/config", {"config": bad})
             self.assertEqual(status, 400, (bad, body))
         self.assertEqual(self.station.cfg.boards[0].thresholds[3], 77)        # none of them changed anything
+
+
+class RecordLimitWebTests(WebTestCase):
+    """pulse_lim, a board's record limit (card D5Q7), through the page's API and into the runs: the page gets it and
+    sends it back, Save keeps it, and each run's testdaq.conf and NAME.conf hold it in its board's group only."""
+
+    async def put(self, data):
+        r = await self.client.put("/api/config", json=data, headers=CHANGE)
+        return r.status, await r.json()
+
+    def lines(self, path):
+        with open(path, encoding="utf-8") as f:
+            inside, outside = pulse_lim_lines(f.read())
+        return {brd: len(found) for brd, found in inside.items() if found}, outside, inside
+
+    async def test_page_round_trip(self):
+        """Open a file with pulse_lim in board 8; the page's GET, its unchanged PUT, Save: still there, once, in
+        board 8. Values out of range, decimals, text, true: refused (400), nothing changed. Emptied: no line."""
+        await self.login("oper1")
+        conf = os.path.join(self.root, "lab.conf")
+        with open(conf, "w", encoding="utf-8") as f:
+            f.write(lab_conf_with_pulse_lim("2000"))
+        r = await self.client.post("/api/config/open", json={"path": conf}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        c = await (await self.client.get("/api/config")).json()
+        self.assertEqual({b["brdID"]: b["pulse_lim"] for b in c["config"]["boards"]}, {**dict.fromkeys(range(1, 8)), 8: 2000})
+        self.assertEqual((c["pulse_lim_spec"]["lo"], c["pulse_lim_spec"]["hi"]), (1200, 32500))
+        status, p = await self.put({"config": c["config"], "base": c["version"]})       # as the page sends it back
+        self.assertEqual(status, 200, p)
+        r = await self.client.post("/api/config/save", json={}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        found, outside, inside = self.lines(conf)
+        self.assertEqual((found, outside), ({8: 1}, 0))
+        self.assertRegex(inside[8][0], r"^\s*pulse_lim=2000;")
+        for bad in (1199, 32501, 2000.0, 2000.5, "abc", "2000", True, [2000]):
+            mine = json.loads(json.dumps(p["config"]))
+            mine["boards"][7]["pulse_lim"] = bad
+            status, body = await self.put({"config": mine})
+            self.assertEqual(status, 400, (bad, body))
+            self.assertIn("boards[7].pulse_lim", body["error"])
+        self.assertEqual([b.pulse_lim for b in self.station.cfg.boards], [None] * 7 + [2000])
+        mine = json.loads(json.dumps(p["config"]))
+        mine["boards"][7]["pulse_lim"] = None                                        # the field emptied
+        mine["boards"][0]["pulse_lim"] = 32500
+        self.assertEqual((await self.put({"config": mine}))[0], 200)
+        r = await self.client.post("/api/config/save", json={}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertEqual(self.lines(conf)[:2], ({1: 1}, 0))
+
+    async def test_runs_keep_it(self):
+        """A run and a run of a sequence: testdaq.conf in the run folder and NAME.conf next to each data file hold
+        pulse_lim=2000; in the last board's group only."""
+        self._pause, sequence_module.PAUSE_S = sequence_module.PAUSE_S, 0.3
+        self.addCleanup(setattr, sequence_module, "PAUSE_S", self._pause)
+        await self.login("oper1")
+        c = await (await self.client.get("/api/config")).json()
+        mine = json.loads(json.dumps(c["config"]))
+        mine["boards"][-1]["pulse_lim"] = 2000
+        brd = mine["boards"][-1]["brdID"]
+        self.assertEqual((await self.put({"config": mine, "base": c["version"]}))[0], 200)
+        r = await self.client.post("/api/run/start", headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        run_dirs = [(await r.json())["run_dir"]]
+
+        async def idle():
+            return not (await self.run_state())["active"]
+        await self.wait(idle, 60, "the end of the run")
+        r = await self.client.post("/api/sequence/start", json={"kind": "repeat", "count": 1, "duration_s": 1}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+
+        async def finished():
+            s = (await (await self.client.get("/api/state")).json())["sequence"]
+            return s is not None and s["state"] == "finished" and await idle()
+        await self.wait(finished, 90, "the end of the sequence")
+        seq = (await (await self.client.get("/api/state")).json())["sequence"]
+        self.assertEqual([x["phase"] for x in seq["runs"]], ["finished"])
+        run_dirs.append(seq["runs"][0]["run_dir"])
+        for run_dir in run_dirs:
+            with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as f:
+                summary = json.load(f)
+            self.assertEqual(summary["phase"], "finished")
+            self.assertTrue(summary["data_files"])
+            for path in [os.path.join(run_dir, "testdaq.conf")] + [d[:-4] + ".conf" for d in summary["data_files"]]:
+                found, outside, inside = self.lines(path)
+                self.assertEqual((found, outside), ({brd: 1}, 0), path)
+                self.assertRegex(inside[brd][0], r"^\s*pulse_lim=2000;")
+                self.assertEqual(load_config(path)[0].board_by_id(brd).pulse_lim, 2000)
 
 
 class FileCacheTests(unittest.TestCase):

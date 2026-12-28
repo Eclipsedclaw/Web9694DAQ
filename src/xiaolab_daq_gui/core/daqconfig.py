@@ -73,6 +73,12 @@ THRESHOLD_SPEC = Spec(0, 0xFFFF, "ADC",
 # boards in Nov 2026; checked with run 36: the self-trigger fired at baseline 8174 + 100, not at 8192 + 100). From
 # half the range up, baseline +- threshold lies outside 0-16383 for (nearly) every channel: it can never trigger.
 THRESHOLD_UNREACHABLE = (ADC_MAX + 1) // 2      # 8192
+# A board's record limit (card D5Q7): the board library writes 32500 into each board; a testDAQ that knows pulse_lim
+# writes a board's own value from its group instead. Pairs of samples (2000 gave records of 3990 samples); from 1200
+# up, as the analysis takes records of 1000 samples or more as long ones.
+PULSE_LIM_SPEC = Spec(1200, 32500, "pairs of samples",
+                      "record limit: a record ends after this many pairs of samples; without it the board library's "
+                      "32500")
 
 
 @dataclass
@@ -82,6 +88,7 @@ class BoardConfig:
     channelenable: int = 0xFF   # bit X = 1: channel X is read out
     pulsePolarity: int = 0x00   # bit X = 0: negative, 1: positive pulses on channel X
     thresholds: list[int] = field(default_factory=lambda: [100] * CHANNELS)
+    pulse_lim: int | None = None  # record limit (PULSE_LIM_SPEC); None: not in the .conf, the library's 32500
 
     @property
     def address(self) -> str:
@@ -256,6 +263,18 @@ def _typed(value, kind, where: str):
     return value
 
 
+def pulse_lim_value(value, where: str) -> int | None:
+    """A board's record limit: None (not set), or a whole number written as one within PULSE_LIM_SPEC, else
+    ConfigError. testDAQ would pass over 2000.0 or "2000" without a word, and the board would keep 32500."""
+    if value is None:
+        return None
+    value, s = _typed(value, int, where), PULSE_LIM_SPEC
+    if not s.lo <= value <= s.hi:
+        raise ConfigError(f"{where} = {value} is outside [{s.lo}, {s.hi}] (the record limit in pairs of samples; "
+                          f"leave it out for the board library's 32500)")
+    return value
+
+
 def config_from_text(text: str) -> tuple[DaqConfig, list[str]]:
     """DaqConfig from testdaq.conf text, and notes on settings testDAQ would fill with defaults. Anything that is not
     a configuration testDAQ reads gives ConfigError (also a file nested too deeply or with odd values: C13)."""
@@ -289,6 +308,7 @@ def _config_from_text(text: str) -> tuple[DaqConfig, list[str]]:
         b.channelenable = _typed(bc.get("channelenable", 0xFF), int, f"{where}.channelenable")
         b.pulsePolarity = _typed(bc.get("pulsePolarity", 0x00), int, f"{where}.pulsePolarity")
         b.thresholds = [_typed(bc.get(f"ch{c}_threshold", 100), int, f"{where}.ch{c}_threshold") for c in range(CHANNELS)]
+        b.pulse_lim = pulse_lim_value(bc["pulse_lim"], f"{where}.pulse_lim") if "pulse_lim" in bc else None
         boards.append(b)
     return DaqConfig(g, boards), notes
 
@@ -407,6 +427,8 @@ def config_to_text(cfg: DaqConfig, origin: str = "XIAOLAB DAQ GUI", note: str = 
                 line(f"pulsePolarity=0x{b.pulsePolarity:02X};", "bit X = 0: negative, 1: positive pulses")]
         rows += [line(f"ch{c}_threshold={t};", "counts from the channel's baseline (not an ADC level), 1 unit ~ 0.11 mV"
                       if c == 0 else "") for c, t in enumerate(b.thresholds)]
+        if b.pulse_lim is not None:     # only when set: a file without it is written as before
+            rows.append(line(f"pulse_lim={int(b.pulse_lim)};", "record limit, pairs of samples; library default 32500"))
         groups.append("\n".join(rows) + "\n}")
     out.append(",\n".join(groups))
     out.append(");")
@@ -578,6 +600,9 @@ def check_config(cfg: DaqConfig, check_paths: bool = True, base: str | None = No
                 err(f"{where}.ch{c}_threshold", f"ch{c}_threshold {t} is outside [0, 65535]")
             elif t >= THRESHOLD_UNREACHABLE and b.channelenable >> c & 1:
                 unreachable.append((n, c, t))
+        if b.pulse_lim is not None and not PULSE_LIM_SPEC.lo <= b.pulse_lim <= PULSE_LIM_SPEC.hi:
+            err(f"{where}.pulse_lim", f"pulse_lim = {b.pulse_lim} is outside [{PULSE_LIM_SPEC.lo}, {PULSE_LIM_SPEC.hi}] "
+                "(testDAQ stops)")
         if b.channelenable == 0:
             warn(f"{where}.channelenable", "no channel enabled: testDAQ skips this board's data")
     if unreachable and g.trigmode in (0, 2):        # one warning for all of them: the same mistake

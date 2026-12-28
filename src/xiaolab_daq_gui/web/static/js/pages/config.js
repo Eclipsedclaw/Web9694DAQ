@@ -409,7 +409,27 @@ export function configPage(root, app) {
                                              b.thresholds = Array(8).fill(v); edited(); build();
                                            } }, t("Apply to this board"));
     return h("div.cfg-board", head, ids, h("div.table-wrap", table),
-             h("div.row", h("span.label", t("threshold for all channels")), all, apply));
+             h("div.row", h("span.label", t("threshold for all channels")), all, apply), recordLimit(b, i));
+  }
+
+  // the board's record limit (pulse_lim, card D5Q7); empty: not in the file, the board library's 32500. A value out of
+  // range stays here, marked, and is not sent: the server refuses it.
+  function recordLimit(b, i) {
+    const s = app.state.config.pulse_lim_spec, msg = h("span.board-msg");
+    const tip = t("A record ends after this many pairs of samples: 2000 gives records of 3990 samples (8 µs). Empty: no pulse_lim in the .conf, so the board library's 32500. A testDAQ without this setting ignores it.");
+    const el = h("input.input.num", { type: "number", min: String(s.lo), max: String(s.hi), disabled: !can, style: "width:90px", title: tip,
+                                      "aria-label": t("Record limit (pulse_lim)"), value: b.pulse_lim === null || b.pulse_lim === undefined ? "" : String(b.pulse_lim),
+                                      oninput: () => {
+                                        const raw = el.value.trim(), v = Number(raw);
+                                        const ok = !el.validity.badInput && (raw === "" || (Number.isInteger(v) && v >= s.lo && v <= s.hi));
+                                        el.dataset.bad = ok ? "" : "1";
+                                        el.classList.toggle("invalid", !ok);
+                                        setText(msg, ok ? "" : t("The record limit must be a whole number from {lo} to {hi}, or empty", { lo: s.lo, hi: s.hi }));
+                                        if (ok) { b.pulse_lim = raw === "" ? null : v; edited(); }
+                                      } });
+    inputs[`board ${i + 1}.pulse_lim`] = el;
+    return h("div.row", h("span.label", { title: tip }, t("Record limit (pulse_lim)")), el,
+             h("span.hint", t("pairs of samples, {lo}–{hi}; empty: the board library's 32500", { lo: s.lo, hi: s.hi })), msg);
   }
 
   function addBoard() {
@@ -500,7 +520,7 @@ export function configPage(root, app) {
 
   function showProblems() {
     const problems = app.state.config.problems;
-    for (const el of Object.values(inputs)) if (el.classList) el.classList.remove("invalid");
+    for (const el of Object.values(inputs)) if (el.classList) el.classList.toggle("invalid", Boolean(el.dataset && el.dataset.bad));   // a value not sent stays marked
     for (const p of problems) {
       const el = inputs[p.where];
       if (el && el.classList && p.level === "error") el.classList.add("invalid");
