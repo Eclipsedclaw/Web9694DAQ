@@ -1496,6 +1496,73 @@ class RecordLimitWebTests(WebTestCase):
                 self.assertRegex(inside[brd][0], r"^\s*pulse_lim=2000;")
                 self.assertEqual(load_config(path)[0].board_by_id(brd).pulse_lim, 2000)
 
+    async def test_saved_sequence_keeps_it(self):
+        """Saved into the configuration file and the server restarted: the configuration read back has it, every run
+        of a sequence (a threshold scan: copies with a change) keeps it, and so does a sequence's run that goes on
+        over a restart (its NAME.conf written by the new server from the run's testdaq.conf)."""
+        self._pause, sequence_module.PAUSE_S = sequence_module.PAUSE_S, 0.3
+        self.addCleanup(setattr, sequence_module, "PAUSE_S", self._pause)
+        await self.login("oper1")
+        c = await (await self.client.get("/api/config")).json()
+        mine = json.loads(json.dumps(c["config"]))
+        mine["boards"][-1]["pulse_lim"] = 2000
+        brd, first = mine["boards"][-1]["brdID"], mine["boards"][0]["brdID"]
+        self.assertEqual((await self.put({"config": mine, "base": c["version"]}))[0], 200)
+        r = await self.client.post("/api/config/save", json={}, headers=CHANGE)            # into the server's file
+        self.assertEqual(r.status, 200, await r.text())
+        await self.client.close()                                                          # restart: read back
+        self.client = await self.start_server()
+        await self.login("oper1")
+        self.assertEqual(self.station.cfg.board_by_id(brd).pulse_lim, 2000)
+
+        async def state():
+            return (await (await self.client.get("/api/state")).json())
+
+        async def ended(what):
+            async def done():
+                s = await state()
+                return s["sequence"] is not None and s["sequence"]["state"] == what and not s["run"]["active"]
+            return done
+
+        r = await self.client.post("/api/sequence/start", json={"kind": "scan", "target": "threshold", "board": first,
+                                                                "values": "120, 250, 300", "duration_s": 1}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        await self.wait(await ended("finished"), 120, "the end of the scan")
+        seq = (await state())["sequence"]
+        self.assertEqual([x["phase"] for x in seq["runs"]], ["finished"] * 3)
+        checked = 0
+        for run, value in zip(seq["runs"], (120, 250, 300)):
+            with open(os.path.join(run["run_dir"], "run.json"), encoding="utf-8") as f:
+                dats = json.load(f)["data_files"]
+            self.assertTrue(dats)
+            for path in [os.path.join(run["run_dir"], "testdaq.conf")] + [d[:-4] + ".conf" for d in dats]:
+                self.assertEqual(self.lines(path)[:2], ({brd: 1}, 0), path)
+                cfg = load_config(path)[0]
+                self.assertEqual(cfg.board_by_id(brd).pulse_lim, 2000)
+                b = cfg.board_by_id(first)
+                self.assertEqual([b.thresholds[ch] for ch in b.enabled_channels()], [value] * len(b.enabled_channels()))
+                checked += 1
+        r = await self.client.post("/api/sequence/start", json={"kind": "repeat", "count": 2, "duration_s": 5}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        run_dir = (await r.json())["sequence"]["runs"][0]["run_dir"]
+
+        async def running():
+            return (await self.run_state()).get("phase") == "running"
+        await self.wait(running, 30, "the sequence's first run")
+        await self.client.close()                                                          # restart during the run
+        self.client = await self.start_server()
+        await self.login("oper1")
+        await self.wait(await ended("interrupted: the server restarted"), 40, "the end of the run")
+        with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as f:
+            summary = json.load(f)
+        self.assertEqual(summary["phase"], "finished")
+        for path in [os.path.join(run_dir, "testdaq.conf")] + [d[:-4] + ".conf" for d in summary["data_files"]]:
+            self.assertEqual(self.lines(path)[:2], ({brd: 1}, 0), path)
+            checked += 1
+        with open(summary["data_files"][0][:-4] + ".conf", encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"(?m)^# ended .*: finished")                   # written by the new server
+        self.assertGreaterEqual(checked, 8)
+
 
 class FileCacheTests(unittest.TestCase):
     """The open data files of the page are closed only when no request uses them: Close file, a file that changed
