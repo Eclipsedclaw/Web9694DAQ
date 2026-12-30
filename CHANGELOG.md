@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.45 (2026-12-31)
+
+- Save never overwrites a run's record (1.9): Save refuses any .conf inside a run's folder, so a run's record is never overwritten, also after its .dat files are purged
+
 ## v1.0.44 (2026-12-31)
 
 - Unreadable configuration files (2.1, 1.7): a configuration file that cannot be read is refused with a plain message; "testdaq.conf loaded at start" is checked before it is saved and now also works with ~/ or a relative path; a failed load at start shows a note instead of stopping the server at every restart

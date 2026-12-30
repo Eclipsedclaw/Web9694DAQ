@@ -344,6 +344,10 @@ class Station:
             raise ConfigError("that is the record of a run: Save as… another file")
         if os.path.exists(real[:-5] + ".dat") or os.path.exists(real[:-5] + ".root"):
             raise ConfigError("that is the record of a data file (NAME.conf next to NAME.dat): Save as… another file")
+        run = run_folder_of(os.path.dirname(real))
+        if run is not None:     # NAME.conf stays after its .dat is purged, and the .root lies in runNNNNN/root (1.9, B3)
+            raise ConfigError(f"that is in the folder of run {os.path.basename(run)}, with that run's records: Save as… "
+                              "another file")
         if os.path.exists(real) and not os.path.isfile(real):
             raise ConfigError(f"{path} is not a file")
         return path
