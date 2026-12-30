@@ -309,6 +309,28 @@ class AgeLineTests(PageCase):
         self.assertEqual(out, {"live": now, "back": "", "again": now, "resumed": "", "errors": []})
 
 
+class RunEndTests(PageCase):
+    def test_e8_age_marks_go_when_the_run_ends(self):
+        """E8: a plot whose newest record is older than 5 s says so ("7 s ago") while a run goes. At the run's end the
+        server's live view does not change, so the page's "anything new?" got "the same" every second and the marks
+        stayed, frozen. Now the panel asks for the plots once more in full when the run has ended."""
+        out = self.run_page(PANEL + r"""
+            localStorage.setItem("xiaolab.wave.sel.1", "[0]");
+            const app = { state: { run: RUN, config: { config: { boards: [CARD] } } } };
+            const view = (running) => liveView([record(0, { age_s: running ? 7.2 : null })], { running });
+            globalThis.answer = (url) => reply(200, url.includes("since=") ? { same: true, seq: 3 } : view(Boolean(app.state.run.active)));
+            const panel = wavePanel(app);
+            const marks = () => cardsOf(panel.el)[0].chips.map((c) => c.text);
+            for (let i = 0; i < 100 && !marks().length; i++) await sleep(20);
+            const running = marks();
+            app.state.run = { active: false, last: { run_dir: RUN.run_dir, cards: [CARD] } };    // the run has ended
+            panel.update("run");
+            await sleep(1500);                                      // the panel's timer: nothing new since
+            done({ running, ended: marks() });
+        """)
+        self.assertEqual(out, {"running": ["7 s ago"], "ended": [], "errors": []})
+
+
 # the pages, for the tests of app.js: each notes that it was made and what it was told
 RESYNC_STUBS = {f"pages/{p}.js": ('export function %sPage() { globalThis.seen.made.push("%s"); '
                                   'return { update(type) { globalThis.seen.updates.push(type); } }; }\n') % (p, p)

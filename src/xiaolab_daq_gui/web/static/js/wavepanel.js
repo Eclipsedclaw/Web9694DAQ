@@ -604,6 +604,7 @@ export function wavePanel(app, { onBoard } = {}) {
 
   // ---- data ----
   let seq = null, busy = false, again = false, gone = false;
+  let runGoing = Boolean(app.state.run && app.state.run.active);    // a run went at the last "run" message (E8)
   let rtt = 0, shownAge = null;   // live: the newest request's round trip (ms); the age of the data shown, and when
   // live, the means, FFT and histograms are the server's, of the newest second (v1.0.39): which ("" the record)
   function aggKind() { return source !== "live" || (plotMode === "wave" && avgN === 1) ? "" : plotMode === "wave" ? "mean" : plotMode; }
@@ -928,7 +929,15 @@ export function wavePanel(app, { onBoard } = {}) {
     board: () => Number(boardSel.value),
     update(type) {
       if (type === "config") { fillBoards(); showCards(); showControls(); }
-      if (type === "run") { fillBoards(true); showControls(); showWaiting(); }
+      if (type === "run") {
+        fillBoards(true); showControls(); showWaiting();
+        // the run has ended: the plots are asked for once more in full. The server's live view does not change at a
+        // run's end, so "anything new?" got "the same" every second, and the marks of a run going (a channel's "7 s
+        // ago") stayed, frozen (E8)
+        const going = Boolean(app.state.run && app.state.run.active);
+        if (runGoing && !going && source === "live") load(true);
+        runGoing = going;
+      }
       combo.update(type);
     },
     restyle() { cards.forEach((c) => { c.plot.restyle(); c.plot.setRange(range); c.plot.setShow(lines); c.plot.setMouse(mouse); c.plot.setSpan(span); if (c.xy) c.xy.restyle(); }); load(true); combo.restyle(); },
