@@ -22,8 +22,9 @@ ME = pwd.getpwuid(os.getuid())          # the service account in the tests: buil
 SYSTEMCTL = r'''#!/usr/bin/python3 -I
 """Stand-in for systemctl in the build.sh tests: notes every call in systemctl.log. start (and restart) runs the
 unit's ExecStart once (the stand-in package prints its version and its environment); stop notes the version in the
-install folder at that moment; is-active: the last start printed a version that is not in the file fails_to_start."""
-import os, re, subprocess, sys
+install folder at that moment; is-active: the last start printed a version that is not in the file fails_to_start.
+A line "start vX" or "stop vX" in the file killed_at: right after that start or stop, build.sh gets a SIGTERM."""
+import os, re, signal, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -49,13 +50,17 @@ if sys.argv[1] in ("start", "restart"):
     note("started: " + out)
     with open(os.path.join(here, "running"), "w") as f:
         f.write(out)
+    version = (out.split() or [""])[0]
 elif sys.argv[1] == "stop":
     info = read(os.path.join(os.path.dirname(cmd[0]), "BUILD_INFO"), "\nversion: nothing").splitlines()
-    note("stopped: " + info[1].split()[1] + " in place")
+    version = info[1].split()[1]
+    note("stopped: " + version + " in place")
     open(os.path.join(here, "running"), "w").close()
 elif sys.argv[1] == "is-active":
     version = (read("running").split() or [""])[0]
     sys.exit(0 if version and version not in read("fails_to_start").split() else 3)
+if sys.argv[1] in ("start", "stop") and f"{sys.argv[1]} {version}" in read("killed_at").splitlines():
+    os.kill(os.getppid(), signal.SIGTERM)       # a kill (as a Ctrl-C or a dropped ssh session) at this moment
 '''
 
 PYTHON = r'''#!/bin/sh
@@ -305,6 +310,23 @@ class BuildScriptTests(unittest.TestCase):
         self.assertEqual((self.installed(), self.opt()), ("v1.0.0", ["XIAOLAB_DAQ_WEB"]))
         self.assertEqual(self.states(), ["stopped: nothing in place", f"started: v1.0.0 {self.dest}/SJTU_XIAOLAB"])
         self.assertEqual(read(self.unit), unit)
+
+    def test_d7q8_second_signal_during_the_putting_back(self):
+        """D7Q8 (senior): a second Ctrl-C, kill or dropped ssh session while build.sh puts the earlier build back no
+        longer ends that half way. Here build.sh gets a SIGTERM right after the new server starts (the first: build.sh
+        puts the earlier build back) and another when that putting back stops the new server; the earlier build, its
+        service file and its server are all back, and build.sh ends as after a Ctrl-C (exit 130)."""
+        self.build("--service-user", ME.pw_name)
+        unit = read(self.unit)
+        self.version("1.0.1")
+        write(os.path.join(self.sys, "killed_at"), "start v1.0.1\nstop v1.0.1\n")
+        p = self.build("--port", "8799", ok=False)              # a new port: its service file goes back as well
+        self.assertEqual((self.installed(), self.opt(), self.states()[-1]),
+                         ("v1.0.0", ["XIAOLAB_DAQ_WEB"], f"started: v1.0.0 {self.dest}/SJTU_XIAOLAB"))
+        self.assertIn(f"the earlier build is back in {self.dest}, and the server runs again", p.stderr)
+        self.assertEqual(self.states()[2:], ["stopped: v1.0.0 in place", f"started: v1.0.1 {self.dest}/SJTU_XIAOLAB",
+                                             "stopped: v1.0.1 in place", f"started: v1.0.0 {self.dest}/SJTU_XIAOLAB"])
+        self.assertEqual((read(self.unit), p.returncode), (unit, 130))
 
 
 class BuildDocsTests(unittest.TestCase):
