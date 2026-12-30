@@ -10,9 +10,10 @@ Each run is an ordinary run of a copy of the configuration with the step's chang
 stays as it is); its note gets "sequence ID: run k of N · the change" after the note, and its run.json a "sequence"
 entry. The simulator setting is the one the sequence started with. The next run starts a few seconds after one
 ends; when testDAQ is still running then (the run before is closing its boards) it waits and tries again for up to
-BUSY_WAIT_S, and so it does START_TRIES times after a file-system error (1.11). A run that fails stops the sequence
-(unless asked not to); Stop on the Run page stops the run and the sequence, Stop after this run lets the run going
-finish. No other run starts while a sequence goes.
+BUSY_WAIT_S, and so it does START_TRIES times after a file-system error (1.11). A run whose raw data folder lacks the
+room for it waits, looking again every ROOM_RETRY_S, until there is room (1.6; the first run, started by a person, is
+refused instead). A run that fails stops the sequence (unless asked not to); Stop on the Run page stops the run and the
+sequence, Stop after this run lets the run going finish. No other run starts while a sequence goes.
 
 The sequence is kept in the state folder, with the configuration its runs are copies of and the computer's boot ID.
 After a server restart (an install, a crash) it goes on by itself (the user's choice in card D7Q6): the run going is
@@ -42,9 +43,11 @@ START_RETRY_S = 30.0        # ... this long apart (2 minutes in all, as for a bu
 # room a run of a sequence needs in its raw data folder before it starts (1.6): testDAQ does not check its writes, and
 # a run on a full disk loses the rest of its data. SPACE_KEEP is always left (the other programs on that disk, the
 # conversions; a few minutes of a fast run), and the next run is taken to write what the one before it wrote, plus
-# 20 % (the runs of a sequence are alike; a higher rate, a scan's lower threshold)
+# 20 % (the runs of a sequence are alike; a higher rate, a scan's lower threshold). Without that room the run waits,
+# looked at again every ROOM_RETRY_S (the cleanup every 6 hours frees about 1 TB: an ended sequence would lose the night)
 SPACE_KEEP = 10e9
 SPACE_GROWTH = 1.2
+ROOM_RETRY_S = 60.0
 MAX_STEPS = 1000
 MAX_VALUES = 200
 GLOBAL_TARGETS = ("pulse_pre", "pulse_post", "trig_pre", "trig_post")
@@ -237,17 +240,26 @@ class SequenceManager:
                     "boot_id": boot_id(), "config": config_to_text(base, origin=f"XIAOLAB DAQ v{__version__}")}
         self._cfgs = cfgs
         st.activity(user, "started a run sequence", f"{len(labels)} runs: {labels[0]} …")
-        self._start_step()
+        self._start_step(asked=True)
         if not self.running():              # its first run did not start: say why
             raise RunError(self.seq["state"])
         return self.view()
 
-    def _start_step(self) -> None:
+    def _start_step(self, asked: bool = False) -> None:
+        """asked: the first run, started by a person (told at once when it cannot start; the others wait for room)."""
         s = self.seq
         k, n = s["index"], len(s["labels"])
         short = self._short_of_room(k)
-        if short:                           # not started: the sequence stops, saying why (1.6)
-            self._end(short)
+        if short and asked:                 # not started: the person is told why (1.6)
+            self._end(f"stopped: run {k + 1} not started: {short}")
+            return
+        if short:                           # waits for room, still running, and says why (1.6, the senior)
+            if not str(s.get("message") or "").startswith("no room: "):
+                self.station.activity(s["by"], "run sequence", f"run {k + 1} waits for room: {short}")
+            s["message"] = f"no room: {short}; looking again every {ROOM_RETRY_S:g} s"
+            self._next_at = time.monotonic() + ROOM_RETRY_S
+            self._save()
+            self.publish()
             return
         suffix = f"sequence {s['id']}: run {k + 1} of {n} · {s['labels'][k]}"
         info = {"id": s["id"], "run": k + 1, "of": n, "step": s["labels"][k]}
@@ -286,9 +298,10 @@ class SequenceManager:
         self.publish()
 
     def _short_of_room(self, k: int) -> str | None:
-        """Why run k may not start: its raw data folder has less free space than SPACE_KEEP plus SPACE_GROWTH times
-        what the run before wrote (1.6). Not asked for the simulator (its data stay in the run folder), a run without
-        the .dat file, or a folder whose free space is not known (its start says what is wrong)."""
+        """Why run k may not start yet: its raw data folder has less free space than SPACE_KEEP plus SPACE_GROWTH
+        times what the run before wrote (1.6); None when it may. Not asked for the simulator (its data stay in the run
+        folder), a run without the .dat file, or a folder whose free space is not known (its start says what is
+        wrong)."""
         s = self.seq
         g = self._cfgs[k].global_config
         if s.get("simulator") or not g.writeRawFile:
@@ -299,7 +312,7 @@ class SequenceManager:
         need = SPACE_KEEP + SPACE_GROWTH * (before if isinstance(before, (int, float)) else 0)
         if free is None or free >= need:
             return None
-        return f"stopped: run {k + 1} not started: {free / 1e9:.1f} GB free in {folder}, {need / 1e9:.1f} GB needed"
+        return f"{free / 1e9:.1f} GB free in {folder}, {need / 1e9:.1f} GB needed"
 
     def run_ended(self, run_dir: str, phase: str) -> None:
         """RunManager calls this when a run ends; only the sequence's own run counts."""
