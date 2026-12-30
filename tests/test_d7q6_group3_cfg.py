@@ -4,8 +4,14 @@ section 3c: the reviewer's IDs B7, B8, B10, B11, B16, B19, D9, D10, D11, E16), e
 import json
 import os
 import re
+import threading
 import unittest
+from unittest import mock
 
+import numpy as np
+
+from xiaolab_daq_gui.core.rawstream import HEADER
+from xiaolab_daq_gui.web import server
 from xiaolab_daq_gui.core.daqconfig import ConfigError, check_config, config_from_text, config_to_text, valid_ip_suffix
 from tests.test_core import lab_config
 from tests.test_d7q6_page import PageScriptCase
@@ -187,6 +193,42 @@ console.log("RESULT " + JSON.stringify({ both, mineOnly: mineOnly.map((x) => [x.
         self.assertIsNone(got["both"])
         self.assertEqual(got["mineOnly"], [[1, 150], [2, 100], [3, 100]])
         self.assertEqual(got["theirsOnly"], [[1, 120], [2, 100], [9, 100]])
+
+
+class FullSamplesThreadTests(WebTestCase):
+    async def test_d9_full_samples_encoded_off_the_event_loop(self):
+        """D9: the JSON of a full-resolution file waveform (every sample) is made in a worker thread, so a big
+        answer does not hold up the server's event loop; the answer itself is the same."""
+        dat = os.path.join(self.root, "data", "run00098.dat")
+        with open(dat, "wb") as f:
+            y = (8192 + np.arange(3000) % 7).astype("<u2")
+            f.write(HEADER.pack((0xB1 << 24) | (24 + 2 * len(y)), 10010, 100, 0) + y.tobytes())
+        loop_thread, where, real = threading.current_thread(), [], json.dumps
+
+        def dumps(obj, *a, **k):
+            text = real(obj, *a, **k)
+            if '"raw"' in text:
+                where.append(threading.current_thread())
+            return text
+        q = {"path": dat, "board": "1", "trigger": "0", "bins": "100", "channels": "0", "full": "1"}
+        with mock.patch.object(server.json, "dumps", dumps), mock.patch.object(server.web, "json_response",
+                                                                                 self.loop_json(loop_thread, where)):
+            r = await self.client.get("/api/files/waveforms", params=q)
+            self.assertEqual(r.status, 200)
+            data = (await r.json())["channels"][0]["data"]
+        self.assertEqual((data["mode"], len(data["y"])), ("raw", 3000))
+        self.assertTrue(where, "the full answer was not encoded")
+        self.assertNotIn(loop_thread, where, "the full answer was encoded in the event loop")
+
+    @staticmethod
+    def loop_json(loop_thread, where):
+        real = server.web.json_response
+
+        def json_response(data=None, **k):
+            if '"raw"' in json.dumps(data):
+                where.append(threading.current_thread())
+            return real(data, **k)
+        return json_response
 
 
 if __name__ == "__main__":
