@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.43 (2026-12-31)
+
+- A run's own .conf opened as configuration (1.4): opening a run's own NAME.conf or testdaq.conf takes the raw data folder above that run, with a note, and the Check refuses a raw data folder inside a run folder (before, the new runs were made inside the old run's folder)
+
 ## v1.0.42 (2026-12-31)
 
 - Empty number fields are not sent as 0 (1.3): an emptied or half-typed number field on the Configuration page is no longer sent as 0 (before, an emptied threshold became threshold 0 without a word), and the Check warns about thresholds below 10

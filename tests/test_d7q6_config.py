@@ -2,11 +2,13 @@
 items 1.3, 1.4, 1.7, 1.9, 2.1 and 2.6; the reviewer's IDs B1-B5, B15, D1, D3 in brackets), each test failing on the
 code before its fix."""
 
+import os
 import unittest
 
 from xiaolab_daq_gui.core.daqconfig import check_config
 from xiaolab_daq_gui.web.station import default_config
-from tests.test_web import STATIC
+from tests.test_core import LAB_CONF
+from tests.test_web import CHANGE, STATIC, WebTestCase
 
 
 def page_script(name: str) -> str:
@@ -69,6 +71,72 @@ class EmptyFieldTests(unittest.TestCase):
                 self.assertIn("validity.badInput", code, "no test for a half-typed number")
         self.assertRegex(number, r"if \(ok\) \{ set\(")          # the value goes only when the field holds a number
         self.assertRegex(field, r"if \(ok\) mark\(")
+
+
+class RunFolderCheckTests(unittest.TestCase):
+    """1.4 (B2): a raw data folder inside a run's folder makes the new runs inside that run, where the live analysis
+    and the cleanup never look; the Check said nothing (the old run's files even gave the next number)."""
+
+    def test_1_4_check_refuses_raw_folder_in_a_run(self):
+        cfg = default_config()
+        cfg.global_config.writeRawFile = 1
+
+        def found(base=None):
+            return [(p.level, p.message) for p in check_config(cfg, check_paths=False, base=base)
+                    if p.where == "global.rawdataFileDir"]
+        for raw in ("/data/raw/run00470/dat", "/data/raw/run00470", "/data/raw/run00470_20261228_183620/dat/sub"):
+            cfg.global_config.rawdataFileDir = raw
+            got = found()
+            self.assertEqual([level for level, _ in got], ["error"], raw)
+            self.assertIn("take /data/raw as the raw data folder", got[0][1])
+        cfg.global_config.writeRawFile = 0                     # nothing is written there: a warning only
+        self.assertEqual([level for level, _ in found()], ["warning"])
+        cfg.global_config.writeRawFile = 1
+        for fine in ("/data/raw", "/data/run2026/raw", "/data/raw/run00470.old"):
+            cfg.global_config.rawdataFileDir = fine
+            self.assertEqual(found(), [], fine)
+        cfg.global_config.rawdataFileDir = "raw"               # relative: from the folder of the configuration file
+        self.assertEqual([level for level, _ in found("/data/raw/run00470/dat")], ["error"])
+
+
+class RunFolderConfTests(WebTestCase):
+    """1.4 (B2): a run's own NAME.conf, or its record testdaq.conf in the save folder, keeps the run's folder
+    <raw>/runNNNNN/dat as rawdataFileDir; opened as the configuration, it made the new runs inside that run."""
+
+    def run_conf(self, path, dat):
+        with open(LAB_CONF, encoding="utf-8") as f:
+            text = f.read().replace("/data/DAQ_yy_data/raw/run00470/dat", dat)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    async def test_1_4_run_conf_opened(self):
+        await self.login("oper1")
+        raw = os.path.join(self.root, "raw")
+        dat = os.path.join(raw, "run00470", "dat")
+        conf = self.run_conf(os.path.join(dat, "run00470_file0000_20261228_183637.conf"), dat)
+        r = await self.client.post("/api/config/open", json={"path": conf}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        c = await r.json()
+        self.assertEqual(c["config"]["global"]["rawdataFileDir"], raw)          # the raw data folder again
+        self.assertEqual(c["raw_moved"], {"was": dat, "now": raw})               # for the page's note
+        self.assertTrue(c["dirty"])                                              # changed, not saved
+        self.assertEqual([p for p in c["problems"] if p["where"] == "global.rawdataFileDir"], [])
+        record = self.run_conf(os.path.join(self.station.settings.runs_folder(), "20261228_183620", "testdaq.conf"), dat)
+        r = await self.client.post("/api/config/open", json={"path": record}, headers=CHANGE)
+        self.assertEqual((await r.json())["config"]["global"]["rawdataFileDir"], raw)      # the run's record too
+        mine = (await r.json())["config"]                                        # the run's folder chosen by hand:
+        mine["global"]["rawdataFileDir"] = dat                                   # the Check refuses it, Start too
+        r = await self.client.put("/api/config", json={"config": mine}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        refused = [p for p in (await r.json())["problems"] if p["where"] == "global.rawdataFileDir"]
+        self.assertEqual([p["level"] for p in refused], ["error"])
+        self.assertIn("run00470", refused[0]["message"])
+        r = await self.client.post("/api/run/start", headers=CHANGE)
+        self.assertEqual(r.status, 409, await r.text())
+        self.assertIn("rawdataFileDir", await r.text())
+        self.assertEqual(os.listdir(dat), [os.path.basename(conf)])              # nothing made inside the run
 
 
 if __name__ == "__main__":
