@@ -353,6 +353,49 @@ class PauseCopyTests(PageCase):
                                "pressed": "false", "paused": False, "errors": []})
 
 
+class EnlargedTests(PageCase):
+    def test_e10_e18_enlarged_channel_follows_the_channels_shown(self):
+        """E10: with one channel enlarged, choosing a board whose channels shown leave it out hid every plot (the plot
+        area stayed empty). E18: closing the enlarged plot with its ×, or leaving its channel out with Channels…,
+        showed the other plots again, but their icons and the "Show all channels" button stayed as for one channel.
+        Now a channel that is no longer shown is no longer enlarged, with the right icons and without that button."""
+        out = self.run_page(PANEL + r"""
+            const { icon } = await import("./js/ui.js");
+            const CARD2 = { ...CARD, brdID: 2, IP: "10.0.0.12" };
+            localStorage.setItem("xiaolab.wave.sel.2", "[0,1]");               // board 2 shows channels 0 and 1
+            const app = { state: { run: { ...RUN, cards: [CARD, CARD2] }, config: { config: { boards: [CARD, CARD2] } } } };
+            globalThis.answer = () => reply(200, { same: true, seq: 3 });        // the plots' data do not matter here
+            const panel = wavePanel(app);
+            const cards = byClass(panel.el, "wave"), head = (k) => cards[k].children[0];
+            const expandD = icon("expand").children[0].getAttribute("d");
+            const allBtn = byText(panel.controls, "BUTTON", "Show all channels");
+            const state = () => ({
+              shown: cards.map((c, k) => (c.classList.contains("hidden") ? -1 : k)).filter((k) => k >= 0),
+              icons: [...new Set(cards.map((c, k) => (head(k).children[4].children[0].children[0].getAttribute("d") === expandD ? "expand" : "shrink")))],
+              all: !allBtn.classList.contains("hidden") });
+            const board = byLabel(panel.controls, "Board");
+            head(5).children[4].fire("click");                     // channel 5 alone
+            const enlarged = state();
+            board.value = "2";                                     // E10: board 2, which does not show channel 5
+            board.fire("change");
+            const otherBoard = state();
+            board.value = "1";
+            board.fire("change");
+            head(5).children[4].fire("click");
+            head(5).children[5].fire("click");                     // E18: its plot closed with ×
+            const closed = state();
+            head(3).children[4].fire("click");
+            findAll(panel.controls, (n) => n.getAttribute("title") === "Choose the channels to show")[0].fire("click");
+            byClass(panel.controls, "chan-grid")[0].children[3].fire("click");     // E18: channel 3 left out with Channels…
+            done({ enlarged, otherBoard, closed, unpicked: state() });
+        """)
+        self.assertEqual(out, {"enlarged": {"shown": [5], "icons": ["shrink"], "all": True},
+                               "otherBoard": {"shown": [0, 1], "icons": ["expand"], "all": False},
+                               "closed": {"shown": [0, 1, 2, 3, 4, 6, 7], "icons": ["expand"], "all": False},
+                               "unpicked": {"shown": [0, 1, 2, 4, 6, 7], "icons": ["expand"], "all": False},
+                               "errors": []})
+
+
 # the pages, for the tests of app.js: each notes that it was made and what it was told
 RESYNC_STUBS = {f"pages/{p}.js": ('export function %sPage() { globalThis.seen.made.push("%s"); '
                                   'return { update(type) { globalThis.seen.updates.push(type); } }; }\n') % (p, p)

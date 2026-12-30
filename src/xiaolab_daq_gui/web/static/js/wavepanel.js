@@ -262,7 +262,6 @@ export function wavePanel(app, { onBoard } = {}) {
   function setSel(list) {
     sel = [...new Set(list)].filter((c) => c >= 0 && c < CHANNELS).sort((a, b) => a - b);
     store(`wave.sel.${boardSel.value}`, JSON.stringify(sel));
-    if (enlarged !== null && !sel.includes(enlarged)) enlarged = null;
     setText(pickText, sel.length ? `${rangesText(sel)} (${sel.length})` : t("none"));
     showCards();
     load(true);
@@ -283,6 +282,10 @@ export function wavePanel(app, { onBoard } = {}) {
 
   // the cards of the channels shown (in channel order), the others hidden; with none, a notice says what to do
   function showCards() {
+    // a channel enlarged that is not shown any more (another board, its ×, Channels…) is not enlarged any more,
+    // with the icons and buttons of all channels (E10: another board then hid every plot; E18: the icons and
+    // "Show all channels" stayed as for one channel)
+    if (enlarged !== null && !sel.includes(enlarged)) { enlarge(null); return; }
     // after Close file, or a file without any waveform (P14: the plots before stayed on screen): no plot
     const empty = source === "file" && file && fileInfo && !Object.keys(fileInfo.boards || {}).length;
     const noFile = (source === "file" && !file) || empty;
@@ -301,7 +304,6 @@ export function wavePanel(app, { onBoard } = {}) {
 
   // a plot closed: its channel leaves the channels shown, so the server is not asked for it any more
   function closeCard(c) {
-    if (enlarged !== null) enlarged = null;
     if (frozen) frozen = { ...frozen, channels: frozen.channels.filter((ch) => ch.ch !== c) };
     setSel(sel.filter((k) => k !== c));
     showPick();
