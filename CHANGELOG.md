@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.57 (2026-12-31)
+
+- build.sh looks for a sequence again (review): build.sh looks for a run sequence a second time, right before it stops the service, so a sequence started while the build was made also stops the install
+
 ## v1.0.56 (2026-12-31)
 
 - Builds swap while the service is stopped (1.2): the two builds swap places only while the service is stopped, so no server ever runs from a half-swapped folder

@@ -137,10 +137,10 @@ ls "$src"/wheels/*.whl >/dev/null 2>&1 || fail "no packages in $src/wheels: run 
 
 # An install restarts the server, and that must not happen in the middle of a run sequence. While one goes, the file
 # sequence.json in the state folder of the installed service's account says "running" (web/sequence.py; read here
-# as a file, no network). sequence_going prints what goes (nothing: none), and fails when it cannot tell.
+# as a file, no network). sequence_going prints what goes (nothing: none), and fails when it cannot tell. It looks
+# twice: now, and again right before the service stops (a sequence may start on the page while the build is made).
 sequence_going() {
-    local owner home
-    owner="$(sed -n 's/^User=//p' "$installed")"
+    local owner="$seq_owner" home
     home="$(getent passwd "$owner" | cut -d: -f6)" && [ -n "$owner" ] && [ -n "$home" ] \
         || { echo "no home folder for the service's account '$owner'"; return 1; }
     "$python" -I - "$test_root$home/.local/state/xiaolab_daq_gui/sequence.json" 2>&1 <<'PY'
@@ -158,8 +158,8 @@ if isinstance(seq, dict) and seq.get("state") == "running":
           + (", run %d of %d" % (k + 1, len(n)) if isinstance(k, int) and isinstance(n, list) else ""))
 PY
 }
-if [ "$systemd" = 1 ] && [ -f "$installed" ]; then
-    restart="Installing restarts the server, and that must not happen in the middle of a sequence"
+refuse_if_sequence() {
+    local going restart="Installing restarts the server, and that must not happen in the middle of a sequence"
     if ! going="$(sequence_going)"; then
         [ "$force" = 1 ] || fail "cannot tell whether a run sequence is going ($going). $restart: look at the Run page, and if no sequence is going there, build again with --force."
         echo "Note: cannot tell whether a run sequence is going ($going); building anyway (--force)."
@@ -167,6 +167,11 @@ if [ "$systemd" = 1 ] && [ -f "$installed" ]; then
         [ "$force" = 1 ] || fail "a run sequence is going ($going). $restart: wait until it has ended, or end it on the Run page (Stop after this run, or Stop), then build again; or build now anyway with --force."
         echo "Note: a run sequence is going ($going); building anyway (--force): the server restarts in the middle of it."
     fi
+}
+seq_owner=""                                    # the account the installed service runs as: its sequence counts
+if [ "$systemd" = 1 ] && [ -f "$installed" ]; then
+    seq_owner="$(sed -n 's/^User=//p' "$installed")"
+    refuse_if_sequence
 fi
 
 # the git version of this folder, read only: as root, git may read this folder of another user
@@ -199,7 +204,7 @@ swap() {        # the new build into FOLDER, the earlier one to FOLDER.previous
 cleanup() {
     [ "$finished" = 1 ] && return
     set +e                                      # put back all that can be
-    local msg="the build failed; nothing was installed"
+    local msg="nothing was installed"
     if [ "$stopped" = 1 ]; then "$systemctl" stop "$unit_name"; fi
     if [ "$swapped" = 1 ] && mv -T "$dest" "$new"; then swapped=0; fi
     if [ "$swapped" = 0 ] && [ "$moved_old" = 1 ] && mv -T "$old" "$dest"; then
@@ -316,6 +321,7 @@ UNIT
     if [ "$systemd" = 1 ]; then
         "$systemctl" daemon-reload
         "$systemctl" enable "$unit_name" >/dev/null 2>&1
+        if [ "$force" = 0 ] && [ -n "$seq_owner" ]; then refuse_if_sequence; fi    # started during the build?
         stopped=1
         "$systemctl" stop "$unit_name"         # no server runs while the folders swap (a run goes on: KillMode=process)
         swap
