@@ -2,13 +2,23 @@
 2026-12-30: fix all), each test failing on the code before its fix. The IDs are the report's items (1.x: can lose
 data, 2.x: can stop the page or the server) and the reviewers' findings (A1, C2, ...)."""
 
+import asyncio
+import json
 import os
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 
 from xiaolab_daq_gui.core import system
+from xiaolab_daq_gui.core.livestats import LiveStats
+from xiaolab_daq_gui.core.rawstream import RawFollower
+from xiaolab_daq_gui.core.testdaq_output import OutputParser
+from xiaolab_daq_gui.web import files as files_module
+from xiaolab_daq_gui.web import runs as runs_module
+from xiaolab_daq_gui.web.station import default_config
+from tests.test_web import CHANGE, WebTestCase, write_dat
 
 TMP = os.environ.get("XIAOLAB_DAQ_TEST_TMP", os.path.join(os.path.dirname(__file__), "..", ".test_tmp"))
 
@@ -52,6 +62,108 @@ class RenamedTestdaqTests(unittest.TestCase):
             for p in procs:                     # only the stand-ins this test started
                 p.kill()
                 p.wait()
+
+
+class LostWritesTests(WebTestCase):
+    """1.6 (C3): testDAQ does not check its writes (testDAQ.cpp processBlock) and still ends with exit code 0, so a full
+    disk lost the rest of a run while run.json and NAME.conf said "finished". Now a run whose files hold fewer
+    waveforms than testDAQ counted fails with that reason; a run that wrote everything stays finished."""
+
+    async def ended(self):
+        return not (await self.run_state())["active"]
+
+    async def one_run(self, options, runtime, stop_after_s=None):
+        self.station.settings.simulator_options = options
+        g = self.station.cfg.global_config
+        g.daqruntime, g.writeRawFile = runtime, 1          # the data kept (the default configuration keeps none)
+        r = await self.client.post("/api/run/start", headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        run_dir = (await r.json())["run_dir"]
+        if stop_after_s is not None:
+            async def running():
+                return (await self.run_state()).get("phase") == "running"
+            await self.wait(running, 30, "the run start")
+            await asyncio.sleep(stop_after_s)
+            self.assertEqual((await self.client.post("/api/run/stop", headers=CHANGE)).status, 200)
+        await self.wait(self.ended, 60, "the end of the run")
+        with open(os.path.join(run_dir, "run.json")) as f:
+            return json.load(f)
+
+    async def test_lost_writes_fail_the_run(self):
+        await self.login("oper1")
+        s = await self.one_run("--seed 3 --disk-full-after 20000", 3)     # full in the second of three triggers
+        n, counted = s["waveforms_in_files"], s["events"]
+        self.assertEqual((s["exit_code"], s["live_stats_complete"]), (0, True))
+        self.assertLess(n, counted)
+        self.assertEqual(s["phase"], "failed")
+        self.assertEqual(s["errors"][0], f"testDAQ counted {counted} waveforms, the data files hold {n}: {counted - n} "
+                                         "were not written (a full disk? testDAQ does not check its writes)")
+        last = (await self.run_state())["last"]
+        self.assertEqual((last["phase"], last["exit_code"]), ("failed", 0))
+        with open(files_module.side_conf(s["data_files"][0]), encoding="utf-8") as f:     # NAME.conf says it too
+            self.assertIn(f": failed: testDAQ counted {counted} waveforms, the data files hold {n}", f.read())
+        self.assertIn("run ended: failed", [e["action"] for e in self.station.activity_log])
+
+    async def test_whole_runs_stay_finished(self):
+        """Several data files with short and missing waveforms, and a run ended by Stop: the files hold what testDAQ
+        counted, and the runs are finished."""
+        await self.login("oper1")
+        parts = await self.one_run("--short 0.1 --missing 0.03 --seed 3 --part-bytes 20000", 4)
+        stopped = await self.one_run("--seed 4", 60, stop_after_s=1.5)
+        for s in (parts, stopped):
+            self.assertEqual((s["phase"], s["exit_code"], s["errors"]), ("finished", 0, []))
+            self.assertEqual(s["waveforms_in_files"], s["events"])
+            self.assertGreater(s["events"], 0)
+        self.assertGreater(len(parts["data_files"]), 1)
+        self.assertTrue(stopped["stop_requested"])
+
+
+class LostWritesRuleTests(unittest.TestCase):
+    """1.6: when the files' count is compared with testDAQ's, and when not (it would fail a run that lost nothing)."""
+
+    def setUp(self):
+        self.dir = folder("lost_writes_rule")
+        self.cfg = default_config()
+
+    def judge(self, written, counted, per_channel=None, final=True, code=0, gone=False, **active):
+        """A run whose data file holds `written` waveforms (ch 10010 and 10011 in turn), read to its end (gone: then
+        deleted), and testDAQ's lines: nEvtTot `counted` (the last count only when final) and the channels'
+        (per_channel: their counts)."""
+        dat = os.path.join(self.dir, "run00007_file0000_20261230_120000.dat")
+        write_dat(dat, [(10010 + k % 2, 1000 * k, 0) for k in range(written)])
+        a = runs_module.Active(self.dir, self.cfg, [], time.time(), "t", True, 0, OutputParser(self.cfg),
+                               LiveStats(self.cfg), **active)
+        f = RawFollower(dat)
+        for rec in f.poll():
+            a.stats.add(rec)
+        f.close()
+        a.followers = [f]
+        if gone:
+            os.remove(dat)
+        per_channel = per_channel or [(counted + 1) // 2, counted // 2]
+        lines = [f"data file {dat}", f"t 3 s  bandwidth 0.01 MB/s  nEvtTot {counted}", "closing file "]
+        if final:
+            lines += ["daq run time 3 evtTime_max 2.5 sec "] + [
+                f"ch {10010 + c} rate {n / 2.5:g} Hz  tmax 2.5 tbusy 0 sec " for c, n in enumerate(per_channel)]
+        for line in lines:
+            a.parser.feed(line)
+        return runs_module.RunManager._missing_waveforms(a, a.parser.finish(code))
+
+    def test_when_compared(self):
+        self.assertEqual(self.judge(10, 10), "")
+        self.assertIn("testDAQ counted 10 waveforms, the data files hold 6: 4 were not written", self.judge(6, 10))
+        self.assertEqual(self.judge(6, 10, code=1), "")                  # failed already: its own reason
+        self.assertEqual(self.judge(6, 10, final=False), "")             # no last count (a testDAQ before 2026-11-07)
+        self.assertEqual(self.judge(6, 10, complete=False), "")          # the live view did not read it all
+        self.assertEqual(self.judge(6, 10, display_dir=self.dir), "")    # shown live only: nothing is kept
+        self.assertEqual(self.judge(6, 10, per_channel=[3, 3]), "")      # the channels' lines count no loss
+        self.assertEqual(self.judge(6, 10, gone=True), "")               # a data file not there: not known
+        # a data file of the run that the live view did not follow (its "data file" line garbled, A4)
+        write_dat(os.path.join(self.dir, "run00007_file0001_20261230_120500.dat"), [(10010, 1, 0)])
+        self.assertEqual(self.judge(6, 10), "")
+        os.remove(os.path.join(self.dir, "run00007_file0001_20261230_120500.dat"))
+        write_dat(os.path.join(self.dir, "run00008_file0000_20261230_121000.dat"), [(10010, 1, 0)])   # another run's
+        self.assertIn("4 were not written", self.judge(6, 10))
 
 
 if __name__ == "__main__":
