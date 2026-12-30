@@ -723,6 +723,7 @@ class RunManager:
             try:
                 got = f.poll()
             except StreamError as err:
+                out += [(f.path, r) for r in err.records]   # the good records of that read, before the damage (A2)
                 note = f"{os.path.basename(f.path)} is damaged ({err}): the live view does not read it further"
                 if note not in a.problems:
                     a.problems.append(note)

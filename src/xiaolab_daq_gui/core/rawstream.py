@@ -24,7 +24,12 @@ PROTOCOLS = (0xB1, 0xB2)
 
 
 class StreamError(ValueError):
-    """The bytes are not a valid record (the file is damaged, or not a testDAQ .dat file)."""
+    """The bytes are not a valid record (the file is damaged, or not a testDAQ .dat file). records: the complete
+    records that parse_records read before them, which are good and counted (A2: they were lost with the error)."""
+
+    def __init__(self, message: str = "", records: list | None = None):
+        super().__init__(message)
+        self.records = records if records is not None else []
 
 
 @dataclass(slots=True)
@@ -51,16 +56,19 @@ def parse_records(buf, base_offset: int = 0, with_samples: bool | str = True) ->
     samples (True), none (False), or "newest": only those of each channel's newest record (and of its newest one
     with samples, if that is older), as the live view shows no other; every header is read in all three.
 
-    Bytes after the last complete record (a record still being written) are not used."""
+    Bytes after the last complete record (a record still being written) are not used. A record header that is not
+    one raises StreamError, with the records before it (A2)."""
     view = memoryview(buf)
     records, pos, end = [], 0, len(view)
     newest = with_samples == "newest"
     with_samples = bool(with_samples) and not newest
+    damage = ""
     while end - pos >= HEADER_SIZE:
         header, chid, ttt, tbusy = HEADER.unpack_from(view, pos)
         protocol, size = header >> 24, header & 0xFFFFFF
         if protocol not in PROTOCOLS or size < HEADER_SIZE or (size - HEADER_SIZE) % 2:
-            raise StreamError(f"bad record header 0x{header:08x} at byte {base_offset + pos}")
+            damage = f"bad record header 0x{header:08x} at byte {base_offset + pos}"
+            break
         if end - pos < size:
             break
         nsamps = (size - HEADER_SIZE) // 2
@@ -79,6 +87,8 @@ def parse_records(buf, base_offset: int = 0, with_samples: bool | str = True) ->
             rec = records[i]
             rec.samples = np.frombuffer(view, dtype="<u2", count=rec.nsamps,
                                         offset=rec.offset - base_offset + HEADER_SIZE).copy()
+    if damage:
+        raise StreamError(damage, records)
     return records, pos
 
 
@@ -144,9 +154,10 @@ class RawFollower:
     """Follows a growing .dat file: every poll() returns the records completed since the last poll.
 
     A read that fails (an NFS error) closes the file and the next poll goes on from where it was; a record header
-    that is not one (the file is damaged) ends the following for good: `damaged` says where, and the records
-    before it have been delivered. (Before, both started the file again from byte 0 with the old bytes still
-    waiting: every record was counted twice, or the waiting bytes grew by a whole read at every poll.)"""
+    that is not one (the file is damaged) ends the following for good: `damaged` says where, and the StreamError
+    raised carries the records of that read before it (A2: they were lost with it). (Before, both started the file
+    again from byte 0 with the old bytes still waiting: every record was counted twice, or the waiting bytes grew by a
+    whole read at every poll.)"""
 
     def __init__(self, path: str, max_bytes_per_poll: int = 64 << 20, with_samples: bool | str = True):
         self.path = path
