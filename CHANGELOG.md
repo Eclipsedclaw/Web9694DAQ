@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.80 (2026-12-31)
+
+- Restart deletes only its own folders (2.4 guard): for a run shown live only, a restarted server empties and deletes the folder named in current_run.json only when it is one of its own (in the state folder's display_only); a record naming any other folder, such as a data folder, makes it delete nothing there
+
 ## v1.0.79 (2026-12-31)
 
 - Slow channels show their own newest second (D7Q8): in Average N, FFT and Histogram, a channel with no record in the board's newest second shows its own newest second instead, marked "newest 1.8 s ago" (before, about 18 % of the frames of boards 6 and 7 had an empty channel; your answer on card D7Q8); the server holds each channel's newest 512 records, which keeps 34-171 s of a TOF channel
