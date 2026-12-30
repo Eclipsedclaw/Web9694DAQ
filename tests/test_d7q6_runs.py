@@ -4,17 +4,21 @@ data, 2.x: can stop the page or the server) and the reviewers' findings (A1, C2,
 
 import asyncio
 import json
+import math
 import os
 import shutil
 import subprocess
 import sys
 import time
 import unittest
+from collections import namedtuple
+from unittest import mock
 
 from xiaolab_daq_gui.core import system
 from xiaolab_daq_gui.core.livestats import LiveStats
 from xiaolab_daq_gui.core.rawstream import RawFollower
 from xiaolab_daq_gui.core.testdaq_output import OutputParser
+from xiaolab_daq_gui.web import converter as converter_module
 from xiaolab_daq_gui.web import files as files_module
 from xiaolab_daq_gui.web import runs as runs_module
 from xiaolab_daq_gui.web import sequence as sequence_module
@@ -22,6 +26,7 @@ from xiaolab_daq_gui.web.station import default_config
 from tests.test_web import CHANGE, WebTestCase, write_dat
 
 TMP = os.environ.get("XIAOLAB_DAQ_TEST_TMP", os.path.join(os.path.dirname(__file__), "..", ".test_tmp"))
+Usage = namedtuple("Usage", "total used free")          # what shutil.disk_usage gives
 
 
 def folder(name):
@@ -221,6 +226,75 @@ class RunNoteEditTests(WebTestCase):
             with open(os.path.join(run_dir, "run.json")) as f:
                 kept = json.load(f)["note_edits"]
             self.assertEqual([e["note"].split("\n")[0] for e in kept], edits)
+
+
+def disk(free, total=1e12):
+    """A disk of total bytes with free bytes free, as shutil.disk_usage sees it (no real disk is filled)."""
+    return mock.patch.object(shutil, "disk_usage", lambda path: Usage(int(total), int(total - free), int(free)))
+
+
+class FreeSpaceTests(WebTestCase):
+    """1.13 (D5): conversions and event builds wrote next to the .dat without a look at the free space, so many of them
+    (a guest's too) could fill the disk testDAQ writes on while a run records (its writes then fail unseen, 1.6). Now
+    one is refused, when asked for and again when it begins (after-run ones too), unless its disk has room for its file
+    and a margin that stays free for the data. Guests still convert."""
+
+    async def idle(self):
+        return not self.station.converter.busy()
+
+    async def test_room_for_the_file_and_the_margin(self):
+        data = os.path.join(self.root, "data")
+        dat = os.path.join(data, "run00093.dat")
+        write_dat(dat, [(10010 + k % 2, 1000 * k, 0) for k in range(200)])
+        conv = self.station.converter
+        with disk(free=99e9):                   # a 1 TB disk keeps 100 GB free (10 % of it): nothing is queued
+            for path in ("/api/root/convert", "/api/root/build"):
+                r = await self.client.post(path, json={"path": dat}, headers=CHANGE)
+                self.assertEqual(r.status, 409, path)
+                self.assertIn("not enough free space", (await r.json())["error"])
+            self.assertFalse(conv.busy())
+        with disk(free=150e9):                  # room: a guest builds the events, as before
+            r = await self.client.post("/api/root/build", json={"path": dat}, headers=CHANGE)
+            self.assertEqual(r.status, 200, await r.text())
+            await self.wait(self.idle, 60, "the events")
+        self.assertEqual(conv.history[-1]["status"], "ok", conv.history[-1])
+        os.remove(dat[:-4] + "_events.root")
+        with disk(free=99e9):                   # after a run: queued without asking, refused when it begins
+            conv.add_builds([dat], data, 1000)
+            conv.add([dat], data, self.station.settings.raw2root)
+            await self.wait(self.idle, 60, "the jobs")
+        for result in list(conv.history)[-2:]:
+            self.assertEqual(result["status"], "failed", result)
+            self.assertTrue(result["message"].startswith("not enough free space for run00093"), result)
+        self.assertEqual(sorted(os.listdir(data)), ["eventbuild.log", "raw2root.log", "run00093.dat"])   # no file left
+
+
+class FreeSpaceRuleTests(unittest.TestCase):
+    """1.13: the room asked for: the file (1.1 x its .dat) and the margin (200 GB, or 10 % of a smaller disk)."""
+
+    def test_room(self):
+        d = folder("free_space")
+        dat = os.path.join(d, "run00012", "dat", "run00012_file0000_20261230_120000.dat")
+        os.makedirs(os.path.dirname(dat))
+        with open(dat, "wb") as f:
+            f.truncate(2 << 30)                 # a whole 2 GiB part of testDAQ (sparse: it takes no room)
+        out = os.path.join(d, "run00012", "root", "run00012_file0000_20261230_120000.root")      # not made yet
+        asked = []
+
+        def room(free, total):
+            def usage(path):
+                asked.append(path)
+                return Usage(int(total), int(total - free), int(free))
+            with mock.patch.object(shutil, "disk_usage", usage):
+                return converter_module.no_room(dat, out)
+        need = math.ceil(1.1 * (2 << 30))         # whole bytes, as the disk counts them
+        self.assertEqual(room(200e9 + need, 15e12), "")                     # the lab's /HDD: 200 GB stay free
+        self.assertIn("not enough free space", room(200e9 + need - 1e6, 15e12))
+        self.assertEqual(room(50e9 + need, 500e9), "")                      # a small disk: 10 % of it
+        self.assertIn("not enough free space", room(50e9 + need - 1e6, 500e9))
+        self.assertEqual(set(asked), {os.path.join(d, "run00012")})        # the root folder comes with its first file
+        with mock.patch.object(shutil, "disk_usage", side_effect=OSError(5, "Input/output error")):
+            self.assertEqual(converter_module.no_room(dat, out), "")         # not known: the writing says what is wrong
 
 
 if __name__ == "__main__":

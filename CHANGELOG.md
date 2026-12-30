@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.68 (2026-12-31)
+
+- Conversions keep room for the data (1.13): a ROOT conversion or event build is refused, when asked for and again when it begins, unless its disk has room for its file plus 200 GB kept free for the data being taken
+
 ## v1.0.67 (2026-12-31)
 
 - A note edit names its run (1.10): a run-note edit names its run and the note it started from; one saved after the next run began, or after someone else changed the note, is refused, and the page says why and keeps the typed text (before, it could land on the next run)
