@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.107 (2026-12-31)
+
+- Stop after this run records the last run (C5): after "Stop after this run", the sequence's list shows how its last run ended (before, it stayed "running")
+
 ## v1.0.106 (2026-12-31)
 
 - Trigger counts, record-limit check (A6, A8, B9): in self-trigger mode a card's trigger count no longer counts one trigger twice when its channels' records arrive far apart
