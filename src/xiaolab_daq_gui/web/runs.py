@@ -364,7 +364,11 @@ class RunManager:
                            LiveStats(cfg), proc=proc, note=note_text, note_at_start=note_text, note_suffix=note_suffix,
                            extra=dict(extra or {}),
                            display_dir=display_dir))
-        self._write_current(self.active)
+        try:                                # testDAQ runs already: a record that cannot be written is a problem of the
+            self._write_current(self.active)    # run, not an error of Start (2.5, C8: a 500 for a run that was going)
+        except OSError as err:
+            self.active.problems.append(f"could not write {self._current_file()} ({err.strerror or err}): a server "
+                                        "restarted during this run could not follow it")
         st.activity(user, "started a run", run_dir + (f" ({note_suffix})" if note_suffix else "")
                     + (" (shown live, nothing kept)" if display_dir else ""))
         return run_dir

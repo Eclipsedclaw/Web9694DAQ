@@ -3,6 +3,7 @@
 data, 2.x: can stop the page or the server) and the reviewers' findings (A1, C2, ...)."""
 
 import asyncio
+import errno
 import json
 import math
 import os
@@ -295,6 +296,40 @@ class FreeSpaceRuleTests(unittest.TestCase):
         self.assertEqual(set(asked), {os.path.join(d, "run00012")})        # the root folder comes with its first file
         with mock.patch.object(shutil, "disk_usage", side_effect=OSError(5, "Input/output error")):
             self.assertEqual(converter_module.no_room(dat, out), "")         # not known: the writing says what is wrong
+
+
+
+class CurrentRecordTests(WebTestCase):
+    """2.5 (C8): current_run.json (what a restarted server follows) is written once testDAQ has started; on a full
+    state disk its error left Start as a 500 for a run that was going (a sequence then said "run k could not start").
+    Now it is a problem of that run, which goes on and ends as usual."""
+
+    async def test_record_not_written(self):
+        real = runs_module.write_atomic
+
+        def full_disk(path, *args, **kwargs):
+            if os.path.basename(str(path)) == "current_run.json":
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(path))
+            return real(path, *args, **kwargs)
+        self.station.cfg.global_config.daqruntime = 2
+        await self.login("oper1")
+        problem = (f"could not write {self.station.state_dir / 'current_run.json'} (No space left on device): a server "
+                   "restarted during this run could not follow it")
+        with mock.patch.object(runs_module, "write_atomic", full_disk):
+            r = await self.client.post("/api/run/start", headers=CHANGE)
+            self.assertEqual(r.status, 200, await r.text())
+            run_dir = (await r.json())["run_dir"]
+            state = await self.run_state()
+            self.assertEqual((state["active"], state["run_dir"]), (True, run_dir))
+            self.assertIn(problem, state["errors"])
+
+            async def ended():
+                return not (await self.run_state())["active"]
+            await self.wait(ended, 30, "the end of the run")
+        with open(os.path.join(run_dir, "run.json")) as f:
+            summary = json.load(f)
+        self.assertEqual(summary["phase"], "finished")
+        self.assertIn(problem, summary["errors"])
 
 
 if __name__ == "__main__":
