@@ -425,3 +425,31 @@ class SequenceNoteNoticeTests(SeqTestCase):
         seq = await self.wait_seq("finished", 60)
         self.assertTrue(read_note(os.path.join(seq["runs"][1]["run_dir"], "testdaq.conf")).startswith("another note"))
         self.assertFalse(read_note(os.path.join(first, "testdaq.conf")).startswith("another note"))   # ... is run 2's
+
+
+class FreeSpaceTests(SeqTestCase):
+    """1.6, the part of the sequences (C3): testDAQ does not check its writes, and a run on a full disk lost the rest
+    of its data (in v1.0.41 nothing looked at the free space before a sequence's next run). Now each run of a sequence
+    needs room in its raw data folder: SPACE_KEEP, plus SPACE_GROWTH times what the run before wrote; else it does not
+    start, and the sequence stops, saying why."""
+
+    async def test_stops_before_a_run_without_room(self):
+        await self.hardware()
+        written = lambda: sum(os.path.getsize(p) for p in glob.glob(os.path.join(self.root, "raw", "**", "*.dat"),
+                                                                    recursive=True))
+        self.addCleanup(setattr, sequence_module, "disk_free", getattr(sequence_module, "disk_free", None))
+        # room for the margin and a bit more than run 1 wrote: run 1 starts, run 2 (needs 1.2 times as much) does not
+        sequence_module.disk_free = lambda path: sequence_module.SPACE_KEEP + 1.1 * written()
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 3, "duration_s": 2})
+        self.assertEqual(status, 200, body)
+        seq = await self.wait_seq_end(60)
+        self.assertRegex(seq["state"], r"^stopped: run 2 not started: \d+\.\d GB free in .+, \d+\.\d GB needed$")
+        self.assertIn(os.path.join(self.root, "raw"), seq["state"])
+        self.assertEqual([r["phase"] for r in seq["runs"]], ["finished"])
+        self.assertEqual(seq["runs"][0]["bytes"], written())
+        self.assertIn(seq["state"], self.activities("run sequence"))
+        sequence_module.disk_free = lambda path: 10 ** 9                     # the first run too
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 2, "duration_s": 2})
+        self.assertEqual(status, 409, body)
+        self.assertRegex(body["error"], r"^stopped: run 1 not started: 1\.0 GB free in .+, 10\.0 GB needed$")
+        self.assertFalse((await self.run_state())["active"])

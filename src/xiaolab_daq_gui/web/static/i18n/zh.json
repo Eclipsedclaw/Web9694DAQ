@@ -691,6 +691,7 @@
  "stopped the ROOT conversion": "停止了 ROOT 转换",
  "stopped the run": "停止了运行",
  "stopped: run {k} failed": "已停止：第 {k} 次运行失败",
+ "stopped: run {k} not started: {free} GB free in {folder}, {need} GB needed": "已停止：第 {k} 次运行未开始：{folder} 只剩 {free} GB 可用，需要 {need} GB",
  "tbusy rises": "tbusy 上升次数",
  "testDAQ": "testDAQ",
  "testDAQ configures the boards in this order. The first board is the trigger master: its TRIG2 output feeds the next board's TRIG1, and so on.": "testDAQ 按此顺序配置板卡。第一块板卡是触发主板：它的 TRIG2 输出接下一块板卡的 TRIG1，依此类推。",

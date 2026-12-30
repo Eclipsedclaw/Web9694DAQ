@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.64 (2026-12-31)
+
+- Room on the disk before each run (1.6): each run of a sequence starts only when its raw data folder has 10 GB plus 1.2 × the previous run's data free; otherwise the sequence stops and says how much is free and how much is needed
+
 ## v1.0.63 (2026-12-31)
 
 - Note warning during a sequence (1.14): while a run sequence goes, the Configuration page says under Open… that opening another configuration or editing the note changes the note of the sequence's later runs (the behaviour stays as you chose in D7Q6)

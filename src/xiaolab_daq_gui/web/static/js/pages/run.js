@@ -534,6 +534,8 @@ function buildRunPage(root, app, started) {
     if (!m) return state;
     const failed = /^run (\d+) failed$/.exec(m[2]);
     if (failed) return t("stopped: run {k} failed", { k: failed[1] });
+    const room = /^run (\d+) not started: ([\d.]+) GB free in (.+), ([\d.]+) GB needed$/.exec(m[2]);     // (1.6)
+    if (room) return t("stopped: run {k} not started: {free} GB free in {folder}, {need} GB needed", { k: room[1], free: room[2], folder: room[3], need: room[4] });
     return `${m[1] === "interrupted" ? t("interrupted") : t("stopped")}: ${m[2]}`;
   }
 
