@@ -221,6 +221,50 @@ class BuildScriptTests(unittest.TestCase):
         self.build()
         self.assertEqual(self.installed(), "v1.0.2")
 
+    def pip_saw(self):
+        """the version the install folder held while the last build installed its packages"""
+        return read(os.path.join(self.sys, "pip.log")).splitlines()[-1]
+
+    def test_1_2_new_build_beside_the_running_one(self):
+        """1.2: an update is built in FOLDER.new while the running build stays in FOLDER; the two change places just
+        before the restart, and the earlier build goes once the new server runs. The new environment works from
+        FOLDER, and its scripts name FOLDER, not FOLDER.new."""
+        self.build("--service-user", ME.pw_name)
+        self.version("1.0.1")
+        self.build()
+        self.assertEqual(self.pip_saw(), "v1.0.0")              # during the update the running build was there
+        self.assertEqual(self.installed(), "v1.0.1")
+        self.assertEqual(self.started()[-1], f"v1.0.1 {self.dest}/SJTU_XIAOLAB")
+        activate = read(os.path.join(self.dest, "SJTU_XIAOLAB", "bin", "activate"))
+        self.assertIn(f"{self.dest}/SJTU_XIAOLAB", activate)
+        self.assertNotIn(".new", activate)
+        self.assertEqual(self.opt(), ["XIAOLAB_DAQ_WEB"])
+        self.version("1.0.2")                                   # no restart: swapped at the end
+        self.build("--no-service", "--no-link")
+        self.assertEqual((self.pip_saw(), self.installed(), len(self.started())), ("v1.0.1", "v1.0.2", 2))
+        self.assertEqual(self.opt(), ["XIAOLAB_DAQ_WEB"])
+
+    def test_1_2_back_to_the_earlier_build(self):
+        """1.2: when the new server does not start, the earlier build and its service file go back, and the earlier
+        server is started again; when the build itself fails, the running build is not moved and nothing restarts."""
+        self.build("--service-user", ME.pw_name)
+        unit = read(self.unit)
+        self.version("1.0.1")
+        write(os.path.join(self.sys, "fails_to_start"), "v1.0.1\n")
+        p = self.build("--port", "8799", ok=False)              # a new port: its service file goes back as well
+        self.assertIn("the new server did not start", p.stderr)
+        self.assertIn(f"the earlier build is back in {self.dest}, and its server runs again", p.stderr)
+        self.assertEqual(self.installed(), "v1.0.0")
+        self.assertEqual(self.started(), [f"v{v} {self.dest}/SJTU_XIAOLAB" for v in ("1.0.0", "1.0.1", "1.0.0")])
+        self.assertEqual(read(self.unit), unit)
+        self.assertEqual(self.opt(), ["XIAOLAB_DAQ_WEB"])
+        os.remove(os.path.join(self.sys, "fails_to_start"))
+        write(os.path.join(self.sys, "pip_fails"), "")
+        p = self.build(ok=False)
+        self.assertIn("nothing was installed", p.stderr)
+        self.assertEqual(self.pip_saw(), "v1.0.0")
+        self.assertEqual((self.installed(), len(self.started()), self.opt()), ("v1.0.0", 3, ["XIAOLAB_DAQ_WEB"]))
+
 
 if __name__ == "__main__":
     unittest.main()
