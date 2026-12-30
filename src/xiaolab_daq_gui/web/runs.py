@@ -133,6 +133,7 @@ class Active:
                                                         # trigger times on the clock, for the data's age (v1.0.39)
     running_at: float | None = None                     # when testDAQ said its boards run: its run time from then
     overdue: str = ""                                   # what the server did as it ran on past its run time (1.12)
+    ending: bool = False                                # testDAQ has ended; its last data are read (C10)
     t0: float | None = None                             # the clock time of trigger time 0, at the latest: the
     newest_ttt: dict = field(default_factory=dict)      # smallest (time read - trigger time) of the newest records
                                                         # read so far, and each reader's newest trigger time (v1.0.42)
@@ -532,7 +533,7 @@ class RunManager:
         once, without closing the data file (L5): a Stop that was sent already is not sent again (Kill is there for a
         testDAQ that does not react)."""
         a = self._need_active()
-        if a.stop_sent_at is not None:
+        if a.stop_sent_at is not None or a.ending:      # (C10) testDAQ has ended: the run ends by itself
             return
         if not self._signal(a, signal.SIGTERM):
             raise RunError("testDAQ has ended already")
@@ -543,6 +544,8 @@ class RunManager:
 
     def kill(self, user: str) -> None:
         a = self._need_active()
+        if a.ending:                                    # its last data are read (C10)
+            raise RunError("testDAQ has ended already")
         if a.stop_sent_at is None or time.time() - a.stop_sent_at < KILL_AFTER_S:
             raise RunError(f"Kill is possible {KILL_AFTER_S} s after Stop")
         child = self._read_int(a.path("testdaq.pid"))
@@ -863,6 +866,8 @@ class RunManager:
         The data not read yet is read for finish_read_s at most (v1.0.35: every byte, and a run that wrote faster
         than the live view reads kept the next run waiting for minutes); the rest is not counted, and the run's
         counts say so (run.json: waveforms_in_files null, live_stats_complete false)."""
+        a.ending = True                     # the page shows it, without Stop and Kill (C10: it showed "Running")
+        self.publish_state()
         try:
             self._read_log(a, final=True)
             until = time.monotonic() + self.station.settings.finish_read_s
@@ -1161,7 +1166,8 @@ class RunManager:
             files.append({"path": path, "size": size})
         out = {"active": not final, "run_dir": a.run_dir, "started": a.started, "started_by": a.started_by, "note": a.note,
                "note_editable": note_without_suffix(a.note, a.note_suffix), "note_at_start": a.note_at_start,
-               "note_edits": len(a.note_edits), "simulator": a.simulator, "phase": s.phase, "boards": [asdict(b) for b in s.boards], "t": s.t,
+               "note_edits": len(a.note_edits), "simulator": a.simulator,
+               "phase": "ending" if a.ending and not final else s.phase, "boards": [asdict(b) for b in s.boards], "t": s.t,
                "runtime": a.cfg.global_config.daqruntime, "bandwidth": _nan_none(s.bandwidth),
                "bandwidth_point": a.bandwidth[-1] if a.bandwidth else None, "events": s.events,
                "data_files": [] if a.display_dir else files, "display_only": bool(a.display_dir),

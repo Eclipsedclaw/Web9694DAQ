@@ -228,10 +228,12 @@ function buildRunPage(root, app, started) {
     const control = app.can("control"), seq = app.state.sequence, seqOn = Boolean(seq && seq.state === "running");
     startBtn.disabled = seqBtn.disabled = !control || active || seqOn;
     startBtn.title = seqOn ? t("A run sequence is going: it starts its runs itself") : "";
-    // Stop also ends a sequence that waits between two runs
-    stopBtn.disabled = !control || !(active || seqOn) || Boolean(active && r.stop_sent_at);
+    // Stop also ends a sequence that waits between two runs, or whose run reads its last data; a run alone that does
+    // has ended already: nothing to stop or kill (C10)
+    const ending = active && r.phase === "ending";
+    stopBtn.disabled = !control || !(active || seqOn) || Boolean(active && r.stop_sent_at) || (ending && !seqOn);
     // the server's clock: its time at the message, and the time since then here (P12: the browser's clock decided)
-    const killOk = active && r.stop_sent_at && (r.now - r.stop_sent_at + (Date.now() / 1000 - (r._at || Date.now() / 1000))) > r.kill_after_s;
+    const killOk = active && !ending && r.stop_sent_at && (r.now - r.stop_sent_at + (Date.now() / 1000 - (r._at || Date.now() / 1000))) > r.kill_after_s;
     killBtn.disabled = !control || !killOk;
     // phase and progress
     setText(phase, active ? app.phaseText(r) : last ? (last.phase === "finished" ? t("Finished") : t("Failed")) : t("Idle"));

@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.110 (2026-12-31)
+
+- Reading the last data is shown (C10): while the last data of an ended run are read (up to 10 s), the page shows "Reading the last data" and Stop and Kill are off; Stop no longer answers with an error then, and with a sequence going it stays on and ends the sequence
+
 ## v1.0.109 (2026-12-31)
 
 - A stopped run's record says so (C9): a stopped run's NAME.conf end line says "stopped by NAME after T s of D s"; run.json's "ended" is when testDAQ ended, and run.json gets run_time_s, testDAQ's own measured run time
