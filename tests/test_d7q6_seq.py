@@ -7,12 +7,16 @@ import glob
 import json
 import os
 import signal
+import socket
+import subprocess
 import sys
 import time
 
 from tests.test_web import CHANGE, STATIC, WebTestCase, load_config, read_note
+import xiaolab_daq_gui
 from xiaolab_daq_gui.web import runs as runs_module
 from xiaolab_daq_gui.web import sequence as sequence_module
+from xiaolab_daq_gui.web import station as station_module
 
 
 class SeqTestCase(WebTestCase):
@@ -453,3 +457,40 @@ class FreeSpaceTests(SeqTestCase):
         self.assertEqual(status, 409, body)
         self.assertRegex(body["error"], r"^stopped: run 1 not started: 1\.0 GB free in .+, 10\.0 GB needed$")
         self.assertFalse((await self.run_state())["active"])
+
+
+class OneServerTests(SeqTestCase):
+    """One server per state folder (the senior's check of the resume, D7Q6): a second server of the same account
+    (another port; a trial server "as yourself") resumed the first one's sequence and started each of its next runs a
+    second time. Now a second server does not start while one uses the state folder, and says so; it waits a little
+    for one that is stopping (a restart), and starts once that one has stopped."""
+
+    async def test_second_server_refused(self):
+        self.addCleanup(setattr, station_module, "LOCK_WAIT_S", getattr(station_module, "LOCK_WAIT_S", None))
+        station_module.LOCK_WAIT_S = 0.5
+        second, why = station_module.Station(), None
+        try:
+            await second.start()
+        except RuntimeError as err:
+            why = str(err)
+        else:
+            self.addAsyncCleanup(second.stop)
+        self.assertIsNotNone(why, "a second server started on the same state folder")
+        self.assertIn(str(self.station.state_dir), why)
+        with socket.socket() as s:                              # the command line says so, and ends (after the
+            s.bind(("127.0.0.1", 0))                            # 10 s a restart may take)
+            port = s.getsockname()[1]
+        src = os.path.dirname(os.path.dirname(os.path.abspath(xiaolab_daq_gui.__file__)))
+        out = await asyncio.to_thread(subprocess.run, [sys.executable, "-m", "xiaolab_daq_gui.web", "serve", "--port",
+                                                       str(port)], capture_output=True, text=True, timeout=60,
+                                      env={**os.environ, "PYTHONPATH": src})
+        self.assertEqual(out.returncode, 1, out.stderr[-800:])
+        self.assertIn(f"uses the state folder {self.station.state_dir}", out.stderr)
+        station_module.LOCK_WAIT_S = 10.0                       # a restart: the new server waits for the old one
+        third = station_module.Station()
+        starting = asyncio.create_task(third.start())
+        await asyncio.sleep(1)
+        self.assertFalse(starting.done())
+        await self.client.close()                               # the old one stops ...
+        await asyncio.wait_for(starting, 15)                    # ... and the new one starts
+        await third.stop()

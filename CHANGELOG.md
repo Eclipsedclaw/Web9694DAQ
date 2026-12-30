@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.72 (2026-12-31)
+
+- One page server per state folder (review): a second page server on the same account (another port, or a trial "as yourself") no longer starts while one runs: it waits 10 s, then says which state folder is in use and ends (before, with the resume, a second server could resume the same sequence and start every run twice)
+
 ## v1.0.71 (2026-12-31)
 
 - Live plot: newest triggers from the file's end (JC-1230-2): the waveforms on the live plot are about 0.04 s old instead of 0.5 s, and also stay new when the server's reader falls behind; the printed age is right (it was about 0.2 s too small, often 0.0). Read by the senior, with one fix of the new clock (a reader far behind, e.g. after a server restart in the middle of a run, no longer resets it)
