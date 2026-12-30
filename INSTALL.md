@@ -19,7 +19,7 @@ Back to the [README](README.md).
 
    The default program paths (testDAQ, raw2root_new, the analysis scripts) come from the folder that holds `ad9694daqtrigchain` and `SJTU_TOFmeter`: by default the folder above this one, if `ad9694daqtrigchain` is there; elsewhere add `--workspace $YOUR_WORKSPACE`. The service keeps it (as `XIAOLAB_DAQ_WORKSPACE`), and paths set on the Settings page always win.
 
-3. Every update: `sudo ./build.sh` (the service keeps its account, port and workspace; a run that is going goes on, and open pages load again by themselves). Check a build with `./run_tests.sh --build /opt/XIAOLAB_DAQ_WEB`; `BUILD_INFO` in the build says its version and git commit.
+3. Every update: `sudo ./build.sh` (the service keeps its account, port and workspace; a single run that is going goes on, and open pages load again by themselves). **Not during a run sequence:** an install restarts the server, which must not happen in the middle of a sequence, so build.sh refuses while one is going and says which: wait until it has ended, or end it on the Run page (*Stop after this run*, or *Stop*), then build; `sudo ./build.sh --force` builds anyway. Check a build with `./run_tests.sh --build /opt/XIAOLAB_DAQ_WEB`; `BUILD_INFO` in the build says its version and git commit.
 4. **Updating to v1.0.28 (a folder for every run)**, in this order: (1) `sudo ./build.sh`; (2) on the Configuration page set the raw data folder to the folder the run folders go in, `$YOUR_DATA_DIR/DAQ_yy_data` (not `…/raw`), and Save; (3) take a short run: it appears as `DAQ_yy_data/run#####/dat` with the number after the last one in `raw/`; (4) only then move the older runs: `python3 SJTU_TOFmeter/DAQ_YY/scripts/organize_runs.py $YOUR_DATA_DIR/DAQ_yy_data/raw` (a dry run), then the same with `--do`. Moved the other way round, testDAQ would find no .dat left in `raw/` and number the next run 0 (Start refuses that case).
 
 4. Accounts from the command line, as the service account:
@@ -62,7 +62,7 @@ git log --oneline --decorate                   # every version
 git diff v1.0.0 v1.0.1 --stat                  # the files one version changed
 ```
 
-A step takes the notes under "Unreleased" in CHANGELOG.md (and each `-m NOTE`), puts them under the new version, writes the number into `src/xiaolab_daq_gui/__init__.py`, and commits every change in this folder. To build an older version: `git checkout vX.Y.Z && ./setup.sh && sudo ./build.sh ... && git checkout main` (the desktop versions, v0.0.5 and earlier, have their own README and build).
+A step takes the notes under "Unreleased" in CHANGELOG.md (and each `-m NOTE`), puts them under the new version, writes the number into `src/xiaolab_daq_gui/__init__.py`, and commits every change in this folder. To build an older version: `git checkout vX.Y.Z && { ./setup.sh && sudo ./build.sh ...; git checkout -; }` (only between two sequences: the build.sh of an older version may not check). Its last step, `git checkout -`, brings this folder back to where you were, also when the build fails or is refused, so that the next routine `sudo ./build.sh` builds what you had before, not the older version (nor `main`, which may hold an older version). The desktop versions, v0.0.5 and earlier, have their own README and build.
 
 ## Safety
 

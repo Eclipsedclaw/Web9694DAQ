@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.55 (2026-12-31)
+
+- Install documents corrected (1.1, 1.8): build.sh's help, README and INSTALL no longer say that building during any run is safe (a single run goes on; a run sequence makes build.sh refuse, unless --force); INSTALL's recipe for an older version ends with git checkout - (back to where you were), also when the build fails or is refused
+
 ## v1.0.54 (2026-12-31)
 
 - Update built beside the running one (1.2): an update is built beside the running build and takes its place just before the restart; if the new server does not start, the earlier build is back and runs again (before, build.sh took the running build away while it built)
