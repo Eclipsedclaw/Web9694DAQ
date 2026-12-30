@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.58 (2026-12-31)
+
+- Sequence goes on after a server restart (1.1): after a restart of the page's server, a run sequence goes on by itself, as you chose in D7Q6; after a restart of the computer it ends as interrupted (the setup may be off then), and the Run page shows that in warning colour (before, every restart ended a sequence silently)
+
 ## v1.0.57 (2026-12-31)
 
 - build.sh looks for a sequence again (review): build.sh looks for a run sequence a second time, right before it stops the service, so a sequence started while the build was made also stops the install

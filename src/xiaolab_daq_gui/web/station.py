@@ -145,6 +145,7 @@ class Station:
         self.runs.load_last()
         self.runs.reattach()
         self.runs.clean_display_dirs()
+        self.sequence.resume()          # a sequence that was going goes on, now that its run is found again (1.1)
         self.converter.restore()
         self._tasks = [asyncio.create_task(self._run_loop()), asyncio.create_task(self.converter.run()),
                        asyncio.create_task(self.tools.run()), asyncio.create_task(self._memory_loop())]

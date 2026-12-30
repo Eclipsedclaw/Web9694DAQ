@@ -11,17 +11,24 @@ stays as it is); its note gets "sequence ID: run k of N · the change" after the
 entry. The simulator setting is the one the sequence started with. The next run starts a few seconds after one
 ends; when testDAQ is still running then (the run before is closing its boards) it waits and tries again for up to
 BUSY_WAIT_S. A run that fails stops the sequence (unless asked not to); Stop on the Run page stops the run and the
-sequence, Stop after this run lets the run going finish. No other run starts while a sequence goes. The sequence is
-kept in the state folder; after a server restart it is marked interrupted, not resumed.
+sequence, Stop after this run lets the run going finish. No other run starts while a sequence goes.
+
+The sequence is kept in the state folder, with the configuration its runs are copies of and the computer's boot ID.
+After a server restart (an install, a crash) it goes on by itself (the user's choice in card D7Q6): the run going is
+followed to its end by the new server, then the next run starts as planned. Not after a restart of the computer (the
+boot ID changed, or is not known): the setup may be off then, and the sequence ends as interrupted (1.1).
 """
 
 from __future__ import annotations
 
 import json
 import math
+import os
 import time
 
-from xiaolab_daq_gui.core.daqconfig import GLOBAL_SPECS, ConfigError, DaqConfig, check_config
+from xiaolab_daq_gui import __version__
+from xiaolab_daq_gui.core.daqconfig import (GLOBAL_SPECS, ConfigError, DaqConfig, check_config, config_from_text,
+                                            config_to_text)
 from xiaolab_daq_gui.web.runs import RunError, TestdaqBusy
 from xiaolab_daq_gui.web.settings import write_atomic
 
@@ -32,6 +39,18 @@ MAX_STEPS = 1000
 MAX_VALUES = 200
 GLOBAL_TARGETS = ("pulse_pre", "pulse_post", "trig_pre", "trig_post")
 TARGETS = ("threshold",) + GLOBAL_TARGETS
+BOOT_ID = "/proc/sys/kernel/random/boot_id"     # new at every start of the computer
+RESUMED_KEPT = 100          # "resumed after a server restart" lines kept in a sequence's record
+NOT_SHOWN = ("config", "boot_id")               # kept for a restart, not sent to the pages
+
+
+def boot_id() -> str | None:
+    """This start of the computer (the kernel's boot ID); None when it cannot be read."""
+    try:
+        with open(BOOT_ID, encoding="ascii") as f:
+            return f.read().strip() or None
+    except (OSError, ValueError):
+        return None
 
 
 def _values(raw) -> list[int]:
@@ -121,12 +140,20 @@ class SequenceManager:
             raise ValueError("the kind of sequence is repeat or scan")
         return out
 
-    def plan(self, spec: dict) -> tuple[list[str], list[DaqConfig], list[dict]]:
-        """Label, configuration and step (the label's parts, for the page's languages) of every run of a sequence
-        (spec: cleaned); the configurations are copies of the one being edited."""
-        st = self.station
-        base = st.cfg.copy()
+    def base(self, spec: dict) -> DaqConfig:
+        """The configuration every run of a sequence (spec: cleaned) is a copy of: the one being edited, with the
+        sequence's run time."""
+        base = self.station.cfg.copy()
         base.global_config.daqruntime = spec["duration_s"]
+        return base
+
+    def plan(self, spec: dict, base: DaqConfig | None = None,
+             check: bool = True) -> tuple[list[str], list[DaqConfig], list[dict]]:
+        """Label, configuration and step (the label's parts, for the page's languages) of every run of a sequence
+        (spec: cleaned); the configurations are copies of base (default: the one being edited; after a server
+        restart the sequence's own, 1.1). check: refuse a configuration with errors."""
+        st = self.station
+        base = self.base(spec) if base is None else base
         steps: list[tuple[DaqConfig, list[tuple[str, dict]]]] = []    # each distinct configuration, and its runs
         if spec["kind"] == "repeat":
             n = spec["count"]
@@ -154,7 +181,7 @@ class SequenceManager:
         labels, cfgs, parts = [], [], []
         for cfg, runs in steps:             # each distinct configuration is checked once, not once per run
             bad = [p for p in check_config(cfg, check_paths=not st.settings.use_simulator, base=st.cfg_base())
-                   if p.level == "error"]
+                   if p.level == "error"] if check else []
             if bad:
                 raise ConfigError(f"run {len(labels) + 1} ({runs[0][0]}): {bad[0].where}: {bad[0].message}")
             labels += [name for name, _ in runs]
@@ -170,11 +197,15 @@ class SequenceManager:
         if st.runs.active is not None:
             raise RunError("a run is going: let it end first")
         spec = self.clean(spec)
-        labels, cfgs, parts = self.plan(spec)
+        base = self.base(spec)
+        labels, cfgs, parts = self.plan(spec, base)
         s = st.settings
         self.seq = {"id": time.strftime("%Y%m%d_%H%M%S"), "by": user or "?", "started": time.time(), "spec": spec,
                     "labels": labels, "steps": parts, "index": 0, "state": "running", "runs": [], "message": "",
-                    "simulator": s.use_simulator, "simulator_options": s.simulator_options}
+                    "simulator": s.use_simulator, "simulator_options": s.simulator_options,
+                    # for a server restart (1.1): the start of the computer it runs in, and the configuration its runs
+                    # are copies of (a new server reads the configuration file again, which may differ)
+                    "boot_id": boot_id(), "config": config_to_text(base, origin=f"XIAOLAB DAQ v{__version__}")}
         self._cfgs = cfgs
         st.activity(user, "started a run sequence", f"{len(labels)} runs: {labels[0]} …")
         self._start_step()
@@ -267,8 +298,8 @@ class SequenceManager:
             return None
         s = self.seq
         wait = None if self._next_at is None else max(0.0, self._next_at - time.monotonic())
-        return {**s, "count": len(s["labels"]), "next_at": None if wait is None else time.time() + wait,
-                "now": time.time()}
+        return {**{k: v for k, v in s.items() if k not in NOT_SHOWN}, "count": len(s["labels"]),
+                "next_at": None if wait is None else time.time() + wait, "now": time.time()}
 
     def publish(self) -> None:
         self.station.publish({"type": "sequence", "sequence": self.view()})
@@ -292,6 +323,68 @@ class SequenceManager:
         if not isinstance(self.seq, dict) or not isinstance(self.seq.get("labels"), list):
             self.seq = None
             return
-        if self.seq.get("state") == "running":     # the server stopped during the sequence
-            self.seq["state"] = "interrupted: the server restarted"
-            self._save()
+        # a sequence found "running": the server stopped during it; resume() decides, once the run going is found
+
+    def resume(self) -> None:
+        """After a server restart (Station.start, once the run going was found again): a sequence that was going
+        goes on by itself (1.1, F1/C1; the user's choice in card D7Q6). The run it waits for is followed to its end by
+        the new server, then the next run starts as planned; a run that ended while no server ran is taken from its
+        record. Not after a restart of the computer (the setup may be off then), nor when that is not known (a
+        sequence of v1.0.41): then the sequence ends as interrupted, with an end time and an activity line (before,
+        it was marked interrupted without either, and the page never showed it). Nothing in the record can stop
+        the server from starting."""
+        if not self.running():
+            return
+        try:
+            self._resume()
+        except Exception as err:            # an odd record: said, and the sequence ends
+            self._end(f"interrupted: the server restarted, and the sequence could not go on ({err!r})"[:300])
+
+    def _resume(self) -> None:
+        s, runs = self.seq, self.station.runs
+        then, now = s.get("boot_id"), boot_id()
+        if not then or not now:
+            self._end("interrupted: the server restarted, and it is not known whether the computer restarted")
+            return
+        if then != now:
+            self._end("interrupted: the computer restarted")
+            return
+        base, _ = config_from_text(s["config"])     # the configuration of its runs, not the file read at this start
+        self._cfgs = self.plan(s["spec"], base, check=False)[1]
+        if len(self._cfgs) != len(s["labels"]) or not 0 <= s["index"] < len(s["labels"]):
+            raise ValueError("the sequence's record does not match its plan")
+        text = f"resumed after a server restart at {time.strftime('%Y-%m-%d %H:%M:%S')}"
+        before = s.get("resumed") if isinstance(s.get("resumed"), list) else []
+        s["resumed"] = [str(x) for x in before][-(RESUMED_KEPT - 1):] + [text]
+        self.station.activity("server", "run sequence", text)
+        a, last = runs.active, (s["runs"][-1] if s["runs"] else None)
+        info = a.extra.get("sequence") if a is not None else None
+        info = info if isinstance(info, dict) else {}
+        if info.get("id") == s["id"] and (last is None or last["run_dir"] != a.run_dir):
+            # its next run had started, but the server stopped before the sequence's record said so: that run is its
+            # run (a run of the sequence's started without it would be the next one), not started a second time
+            if info.get("run") != s["index"] + 1:
+                raise ValueError(f"the run going ({a.run_dir}) is not the sequence's next run")
+            s["runs"].append({"index": s["index"], "label": s["labels"][s["index"]], "run_dir": a.run_dir,
+                              "phase": "running"})
+        elif last is not None and last["phase"] == "running" and (a is None or a.run_dir != last["run_dir"]):
+            # the run it waits for is not followed: it ended while no server ran, and its record was written then
+            phase = self._recorded_phase(last["run_dir"])
+            if phase is None:
+                self._end(f"interrupted: run {s['index'] + 1} could not be followed after the server restarted")
+                return
+            self.run_ended(last["run_dir"], phase)        # the next run, or the end of the sequence (saved there)
+            return
+        elif last is None or last["phase"] != "running":  # between two runs: the next one starts as planned
+            self._next_at = time.monotonic() + PAUSE_S
+        self._save()
+
+    @staticmethod
+    def _recorded_phase(run_dir: str) -> str | None:
+        """How a run ended, from its run.json; None when it has none (or not one that says)."""
+        try:
+            with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as f:
+                phase = json.load(f).get("phase")
+        except (OSError, ValueError, AttributeError):
+            return None
+        return phase if phase in ("finished", "failed") else None

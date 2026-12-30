@@ -19,6 +19,9 @@ const QUIET_S = 5;
 const TARGETS = [["threshold", T("threshold of every read-out channel (ADC counts from the baseline)")],
                  ["pulse_pre", T("pulse_pre (×2 samples before the trigger)")], ["pulse_post", T("pulse_post (×2 samples after it)")],
                  ["trig_pre", T("trig_pre (×16 ns, trigger modes 1 and 2)")], ["trig_post", T("trig_post (×1024 ns, trigger mode 2)")]];          // a running card with no trigger for this long (or 3 of its trigger intervals) is "quiet"
+// the ends of a sequence after a server restart, as sequence.py writes them (shown in the page's language)
+const SEQ_ENDS = [T("interrupted: the server restarted"), T("interrupted: the computer restarted"),
+                  T("interrupted: the server restarted, and it is not known whether the computer restarted")];
 
 function fmtRate(v) {
   if (v === null || v === undefined) return "—";
@@ -448,28 +451,39 @@ function buildRunPage(root, app, started) {
   }
 
   // ---- run sequences ----
-  // the line under the run bar: the sequence going (or the last one, for an hour after it ended)
+  // the line under the run bar: the sequence going (or the last one, for an hour after it ended); one that ended by
+  // itself (interrupted, or stopped: a failed run, ...) stays, in warning colour, until the next one starts (1.1: an
+  // interrupted sequence was never shown)
   function showSequence(seq) {
     const on = Boolean(seq && seq.state === "running");
     const nowServer = (seq && seq.now ? seq.now : 0) + (seq && seq._at ? Date.now() / 1000 - seq._at : 0);   // (P13)
-    const recent = seq && (on || nowServer - (seq.ended || 0) < 3600);
+    const problem = Boolean(seq) && !on && /^(interrupted|stopped):/.test(seq.state || "");
+    const recent = seq && (on || problem || nowServer - (seq.ended || 0) < 3600);
     seqLine.classList.toggle("hidden", !recent);
     if (!recent) return;
     const k = Math.min(seq.index, seq.count - 1);
     const done = (seq.runs || []).filter((x) => x.phase === "finished").length;
     const step = stepText((seq.steps || [])[k], seq.labels[k]);
-    const what = !on ? (seq.state === "finished" && done === seq.count ? t("all {n} runs finished", { n: seq.count })
-                        : `${seqState(seq.state)} · ${t("{d} of {n} runs finished", { d: done, n: seq.count })}`)
+    const resumed = on && Array.isArray(seq.resumed) && seq.resumed.length ? resumedText(seq.resumed[seq.resumed.length - 1]) : "";
+    const what = (!on ? (seq.state === "finished" && done === seq.count ? t("all {n} runs finished", { n: seq.count })
+                         : `${seqState(seq.state)} · ${t("{d} of {n} runs finished", { d: done, n: seq.count })}`)
       : seq.message ? `${t("run {k} of {n} · {step}", { k: k + 1, n: seq.count, step })} · ${/^waiting/.test(seq.message) ? t("waiting: testDAQ is still running") : seq.message}`
       : seq.next_at ? t("run {k} of {n} starts in a moment · {step}", { k: k + 1, n: seq.count, step })
-      : t("run {k} of {n} · {step}", { k: k + 1, n: seq.count, step });
-    const key = JSON.stringify([on, what, app.can("control")]);
+      : t("run {k} of {n} · {step}", { k: k + 1, n: seq.count, step })) + (resumed ? ` · ${resumed}` : "");
+    const key = JSON.stringify([on, problem, what, app.can("control")]);
     if (seqLine.dataset.key === key) return;            // redrawn every second: only when it changed
     seqLine.dataset.key = key;
-    clear(seqLine, icon("list"), h("b.small", t("Sequence {id}:", { id: seq.id })), h("span.small.grow.break", what),
+    clear(seqLine, icon(problem ? "alert" : "list"), h("b.small", t("Sequence {id}:", { id: seq.id })), h("span.small.grow.break", what),
           on && app.can("control") ? h("button.btn.btn-sm", { type: "button", onclick: () => post("/api/sequence/stop", { now: false }).catch(fail),
                                                           title: t("The run going finishes; no further runs start (Stop ends the run too)") }, t("Stop after this run")) : null);
-    seqLine.classList.toggle("ended", !on);
+    seqLine.classList.toggle("ended", !on && !problem);
+    seqLine.classList.toggle("warn", problem);
+  }
+
+  // the server's "resumed after a server restart at TIME" in the page's language
+  function resumedText(text) {
+    const m = /^resumed after a server restart at (.+)$/.exec(String(text));
+    return m ? t("resumed after a server restart at {time}", { time: m[1] }) : String(text);
   }
 
   // a step of a sequence in the page's language (label: the server's English one, if the step is not known)
@@ -485,13 +499,14 @@ function buildRunPage(root, app, started) {
   // the state of a sequence in the page's language: the fixed words, with the server's reason kept as it is
   function seqState(state) {
     if (state === "finished") return t("finished");
+    if (SEQ_ENDS.includes(state)) return t(state);
     const by = /^stopped by (.*)$/.exec(state || "");          // (P16: never matched, so it stayed English)
     if (by) return t("stopped by {who}", { who: by[1] });
     const m = /^(stopped|interrupted): (.*)$/.exec(state || "");
     if (!m) return state;
     const failed = /^run (\d+) failed$/.exec(m[2]);
     if (failed) return t("stopped: run {k} failed", { k: failed[1] });
-    return m[1] === "interrupted" ? t("interrupted: the server restarted") : `${t("stopped")}: ${m[2]}`;
+    return `${m[1] === "interrupted" ? t("interrupted") : t("stopped")}: ${m[2]}`;
   }
 
   async function sequenceDialog() {
