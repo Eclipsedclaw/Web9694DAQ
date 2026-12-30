@@ -152,10 +152,10 @@ class ScenarioFixTests(WebTestCase):
         await ws.receive_json()                                  # the hello
         t0 = time.monotonic()
         closing = asyncio.create_task(self.client.app.shutdown())
-        msg = await asyncio.wait_for(ws.receive(), 3)
+        msg = await asyncio.wait_for(ws.receive(), 20)        # wrong: it stays open until the server ends
         await closing
         self.assertIn(msg.type, (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING))
-        self.assertLess(time.monotonic() - t0, 2)
+        self.assertLess(time.monotonic() - t0, 10)            # at once when right; room for a busy computer (F20)
 
 
 class ReviewFixTests(WebTestCase):

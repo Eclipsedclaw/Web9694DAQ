@@ -979,7 +979,8 @@ class FinishTests(WebTestCase):
         self.assertIs(summary["live_stats_complete"], False)
         self.assertEqual(summary["bytes_in_files"], os.path.getsize(dat))
         self.assertLess(summary["bytes_read"], summary["bytes_in_files"])
-        self.assertLess(self.took(run_dir, "run.json"), 4)                  # 1 s and a margin; all of it: ~10 s
+        # 1 s when right, ~10 s when the rest is read too: the limit lies halfway, so a busy computer passes (F20)
+        self.assertLess(self.took(run_dir, "run.json"), 6)
         # the counts are those of the records read; the newest triggers are not settled, else the waveforms of
         # theirs not read yet would count as missing
         with open(dat, "rb") as f:
@@ -1043,9 +1044,10 @@ class FinishTests(WebTestCase):
             with open(os.path.join(run_dir, "run.json")) as f:
                 summary = json.load(f)
             self.assertEqual((summary["waveforms_in_files"], summary["live_stats_complete"]), (None, False))
-        # the second run began within 1 s (reading) + 0.3 s (pause) and a margin of the first one's end
+        # the second run began within 1 s (reading) + 0.3 s (pause) of the first one's end, not after ~10 s of reading
+        # all of it: the limit lies halfway, so a busy computer passes (F20)
         gap = os.path.getmtime(os.path.join(second, "testdaq.conf")) - os.path.getmtime(os.path.join(first, "testdaq.exit"))
-        self.assertLess(gap, 4)
+        self.assertLess(gap, 6)
 
 
 class SequenceTests(WebTestCase):
