@@ -8,6 +8,11 @@ the new version.
 
 ## Unreleased
 
+## v1.0.93 (2026-12-31)
+
+- Settings page and raw-folder hint (B17, B18): after Save, the Settings page shows the settings as the server keeps them, including what others saved meanwhile
+- The hint under "raw data folder" says how runs are numbered: each run gets a folder runNNNNN, one more than the highest run number there; without run folders, one more than the newest run*.dat (B18)
+
 ## v1.0.92 (2026-12-31)
 
 - A note being typed is kept (B12): a note typed on the Configuration page is no longer replaced by the old note when someone else changes the configuration while it is being saved

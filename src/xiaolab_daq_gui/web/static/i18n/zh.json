@@ -198,7 +198,7 @@
  "Move down": "下移",
  "Move up (the first board is the trigger master)": "上移（第一块板卡是触发主板）",
  "Must equal the firmware date of every board, or testDAQ stops: change it only after new firmware was programmed.": "必须与每块板卡的固件日期相同，否则 testDAQ 会停止：只有在烧写了新固件之后才修改它。",
- "Must exist, or testDAQ stops (not needed while the .dat file is not written). A run's number is one more than that of the newest run*.dat in this folder.": "此文件夹必须存在，否则 testDAQ 会停止（不写 .dat 文件时不需要）。运行编号 = 此文件夹中最新的 run*.dat 的编号加一。",
+ "Must exist, or testDAQ stops (not needed while the .dat file is not written). Each run gets a folder of its own in it, runNNNNN, numbered one more than the highest run number in this folder. Without run folders (Settings: a folder for every run), a run's number is one more than that of the newest run*.dat.": "此文件夹必须存在，否则 testDAQ 会停止（不写 .dat 文件时不需要）。每次运行在其中有自己的文件夹 runNNNNN，编号 = 此文件夹中最大的运行编号加一。不使用运行文件夹时（设置：每次运行一个文件夹），运行编号 = 最新的 run*.dat 的编号加一。",
  "Name": "名称",
  "Negative values are refused: testDAQ keeps thresholds as 16-bit numbers without a sign, so −100 would reach the board as 65436. The noise is about 2–3 counts (σ), so a threshold within a few σ triggers on noise. Only trigger modes 0 and 2 use thresholds.": "不接受负值：testDAQ 把阈值当作无符号 16 位数，−100 到板卡上会变成 65436。噪声约为 2–3 个计数（σ），阈值只比噪声高几个 σ 时会被噪声触发。只有触发模式 0 和 2 使用阈值。",
  "New password": "新密码",

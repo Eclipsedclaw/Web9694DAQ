@@ -480,6 +480,55 @@ class ConfigPageTests(PageCase):
         typed = "Cs-137 at 10 cm, HV 1450 V"
         self.assertEqual(out, {"meanwhile": typed, "notes": [typed, typed], "shown": typed, "errors": []})
 
+    def test_b18_raw_folder_hint_numbers_runs_as_they_are(self):
+        """B18: the hint under the raw data folder said "A run's number is one more than that of the newest run*.dat
+        in this folder", testDAQ's own numbering. Since the folder for every run (the default), the server gives each
+        run a folder runNNNNN of its own, numbered one more than the highest run number in the folder. The hint now
+        says so, and gives the old rule for when that setting is off."""
+        out = self.run_page(config_page(r"""
+            const root = document.createElement("main");
+            configPage(root, app);
+            const label = findAll(root, (n) => n.classList.contains("label") && n.textContent === "raw data folder")[0];
+            const cells = label.parentNode.children;
+            done({ hint: cells[cells.indexOf(label) + 2].textContent });
+        """))
+        self.assertEqual(out["hint"], "Must exist, or testDAQ stops (not needed while the .dat file is not written). "
+                         "Each run gets a folder of its own in it, runNNNNN, numbered one more than the highest run "
+                         "number in this folder. Without run folders (Settings: a folder for every run), a run's number "
+                         "is one more than that of the newest run*.dat. Whether the .dat file is written is set on the "
+                         "Run page (Write the .dat file).")
+
+
+class SettingsPageTests(PageCase):
+    def test_b17_settings_page_shows_what_was_saved(self):
+        """B17: while the Settings page had changes not saved yet, it left out the messages of the settings that others
+        saved meanwhile (so as not to overwrite the fields being edited), and its own Save did not draw it again: their
+        changes stayed hidden until the next message. Now Save draws the page with the settings the server keeps."""
+        out = self.run_page(OPERATOR_APP + r"""
+            import { done, reply, sleep, byText, findAll } from "./browser.js";
+            const SETTINGS = __SETTINGS__;
+            const app = { ...OPERATOR, state: { settings: SETTINGS } };
+            const { settingsPage } = await import("./js/pages/settings.js");
+            globalThis.answer = (url, opts) => (url !== "/api/settings" ? reply(404, { error: "not here" })
+              : reply(200, { ...app.state.settings, values: { ...app.state.settings.values, ...JSON.parse(opts.body).changes } }));
+            const root = document.createElement("main");
+            const page = settingsPage(root, app);
+            const field = (label) => {
+              const l = findAll(root, (n) => n.classList.contains("label") && n.textContent === label)[0];
+              const cells = l.parentNode.children;
+              return findAll(cells[cells.indexOf(l) + 1], (n) => n.tagName === "INPUT")[0];
+            };
+            const options = field("simulator options");
+            options.value = "--short 0.1";                         // a change, not saved yet
+            options.fire("input");
+            app.state.settings = { ...SETTINGS, values: { ...SETTINGS.values, finish_read_s: 7 } };    // another operator's
+            page.update("settings");
+            byText(root, "BUTTON", "Save settings").fire("click");
+            await sleep(100);
+            done({ reading: field("reading after a run (s)").value, options: field("simulator options").value });
+        """.replace("__SETTINGS__", json.dumps(settings_payload())))
+        self.assertEqual(out, {"reading": "7", "options": "--short 0.1", "errors": []})
+
 
 if __name__ == "__main__":
     unittest.main()

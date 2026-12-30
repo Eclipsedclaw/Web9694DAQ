@@ -355,8 +355,10 @@ export function configPage(root, app) {
       const p = await choosePath({ title: t("Raw data folder"), want: "folder", start: absolute(g.rawdataFileDir) });
       if (p) { model.global.rawdataFileDir = p; edited(); redraw(); }       // the model of now (P10)
     } }, icon("folder"), t("Choose…"));
+    // how a run is numbered: by the server with run folders (the default), else by testDAQ (B18: only testDAQ's way
+    // was said)
     grid.append(...field(t("raw data folder"), [rawDir, rawPick],
-                         `${t("Must exist, or testDAQ stops (not needed while the .dat file is not written). A run's number is one more than that of the newest run*.dat in this folder.")} ${t("Whether the .dat file is written is set on the Run page (Write the .dat file).")}`),
+                         `${t("Must exist, or testDAQ stops (not needed while the .dat file is not written). Each run gets a folder of its own in it, runNNNNN, numbered one more than the highest run number in this folder. Without run folders (Settings: a folder for every run), a run's number is one more than that of the newest run*.dat.")} ${t("Whether the .dat file is written is set on the Run page (Write the .dat file).")}`),
                 ...field(t("reading"), threads,
                          t("On: testDAQ receives every board's data in a thread of its own, while one more thread counts the waveforms and writes them, so a board with much data does not hold up the others. Off: the boards are read one after another, as before 2026-12-16. A testDAQ built before 2026-12-16 ignores this setting.")),
                 ...field(t("firmware date"), text(() => g.fwDate, (v) => { g.fwDate = v; }, "global.fwDate", "140px"),
