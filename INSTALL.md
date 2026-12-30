@@ -36,6 +36,7 @@ Back to the [README](README.md).
 `./build.sh --help` lists the options (another folder, `--port`, `--no-service`, ...). The build installs only the files in `wheels/`, so it needs no network, and it never writes into this folder; if a build fails, the earlier one is put back. The desktop window of v0.0.5 and earlier (`/opt/XIAOLAB_DAQ_GUI`, command `xiaolab-daq-gui`) is not touched; remove it with `sudo rm -rf /opt/XIAOLAB_DAQ_GUI /usr/local/bin/xiaolab-daq-gui` when nobody needs it.
 
 To try the page from this folder without the service, as yourself and on another port: `./run_web.sh serve --port 8766` (your own settings and accounts; turn on the simulator on the Settings page to run without the cards).
+If the service runs as your own account, the trial needs its own state folder, or it does not start (one server per state folder): `XDG_STATE_HOME=~/xiaolab-trial ./run_web.sh serve --port 8766`, its first account with `XDG_STATE_HOME=~/xiaolab-trial ./run_web.sh user add NAME --role admin`.
 
 ## Where the server keeps its own files
 

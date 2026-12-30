@@ -9,6 +9,7 @@ as a small JSON message (publish); a page that opens gets the whole state first 
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import math
 import os
@@ -34,6 +35,13 @@ from xiaolab_daq_gui.web.tools import LinkCheck, ToolJobs
 
 MAX_BOARDS = 16
 CLIENT_QUEUE = 400          # messages waiting for one page; a page that falls this far behind reloads
+LOCK_FILE = "server.lock"    # in the state folder, locked by the server that uses it: one server per state folder
+LOCK_WAIT_S = 10.0          # a new server waits this long for it (at a restart the old one may still be stopping)
+
+
+class StateFolderBusy(RuntimeError):
+    """Another server uses this state folder (the same account on another port, a trial server "as yourself"): both
+    would follow the run and the sequence, and each next run would start twice (the senior's check of the resume)."""
 
 
 def default_config() -> DaqConfig:
@@ -137,9 +145,11 @@ class Station:
         self.files = DataFiles(self.data_roots, self.find_run)
         self._tasks: list[asyncio.Task] = []
         self._edit_logged: dict[str, float] = {}
+        self._lock_fd: int | None = None            # the state folder's lock, held from start() to stop()
 
     # ---- life ----
     async def start(self) -> None:
+        await self._lock_state()        # first: a second server touches nothing of the run or the sequence
         self.runs.load_last()
         self.runs.reattach()
         self.runs.clean_display_dirs()
@@ -157,8 +167,39 @@ class Station:
                 await t
             except (asyncio.CancelledError, Exception):
                 pass
-        self.tools.stop_all()
-        self.files.close_all()
+        try:
+            self.tools.stop_all()
+            self.files.close_all()
+        finally:
+            if self._lock_fd is not None:   # last: the state folder is free for the next server
+                os.close(self._lock_fd)
+                self._lock_fd = None
+
+    async def _lock_state(self) -> None:
+        """The state folder for this server alone (flock on LOCK_FILE, until stop()), waited for up to LOCK_WAIT_S;
+        else StateFolderBusy, naming the folder and the pid of the server that has it."""
+        fd = os.open(self.state_dir / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+        end = time.monotonic() + LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() < end:
+                    await asyncio.sleep(0.2)
+                    continue
+                pid = os.pread(fd, 20, 0).decode("ascii", "replace").strip()
+                os.close(fd)
+                raise StateFolderBusy(f"another XIAOLAB DAQ server{f' (pid {pid})' if pid else ''} uses the state "
+                                      f"folder {self.state_dir}, so this one does not start: one server per state "
+                                      "folder (a trial server needs its own XDG_STATE_HOME)") from None
+            except OSError as err:      # a file system without locks: the server starts unguarded, as before
+                os.close(fd)
+                self.activity("server", "could not lock the state folder", f"{self.state_dir}: {err}")
+                return
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, f"{os.getpid()}\n".encode(), 0)
+        self._lock_fd = fd
 
     async def _run_loop(self) -> None:
         while True:

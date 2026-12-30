@@ -48,6 +48,7 @@ def serve(args) -> int:
     from aiohttp import web
 
     from xiaolab_daq_gui.web.server import create_app
+    from xiaolab_daq_gui.web.station import StateFolderBusy
     app = create_app()
     station = app["station"]
     print(f"XIAOLAB DAQ web v{__version__}: http://{args.host}:{args.port}  (server account: {getpass.getuser()})")
@@ -59,7 +60,11 @@ def serve(args) -> int:
     if args.host not in ("127.0.0.1", "::1", "localhost"):     # its guard trusts the Host header of a local
         raise SystemExit(f"--host {args.host}: the server listens on this computer only (127.0.0.1 or ::1), "
                          "and is reached through ssh -L")       # address: from the network it would be open (A25)
-    web.run_app(app, host=args.host, port=args.port, print=None, access_log=None, shutdown_timeout=5)
+    try:
+        web.run_app(app, host=args.host, port=args.port, print=None, access_log=None, shutdown_timeout=5)
+    except StateFolderBusy as err:          # another server has the state folder: said, and this one ends
+        print(f"xiaolab-daq-web: {err}", file=sys.stderr)
+        return 1
     return 0
 
 

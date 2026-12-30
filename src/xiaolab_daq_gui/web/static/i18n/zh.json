@@ -481,6 +481,7 @@
  "convert a .dat file to ROOT, or analyze a ROOT file with the DAQ_YY scripts": "把 .dat 文件转换为 ROOT，或用 DAQ_YY 脚本分析 ROOT 文件",
  "converting · {p} %": "转换中 · {p} %",
  "could not follow the run of the server before": "无法继续跟踪上一个服务器的运行",
+ "could not lock the state folder": "无法锁定状态文件夹",
  "could not read the last run's record": "无法读取上一次运行的记录",
  "could not start, trying again in {s} s ({k} of {n}): {why}": "无法开始，{s} 秒后重试（第 {k} 次，共 {n} 次）：{why}",
  "could not write the run's record": "无法写入运行记录",
