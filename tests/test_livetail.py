@@ -85,6 +85,23 @@ class ClockTests(unittest.TestCase):
         self.assertAlmostEqual(a.t0, 1100.0, places=6)
         self.assertIsNone(runs_module.run_clock(None))
 
+    def test_a_reader_behind_keeps_the_clock(self):
+        """The counters' reader is 60 s behind the end of the file (a slow server, or a restart in the middle of a
+        run, when it begins again at file 0). Its trigger times are older than the tail's, but no new clock: the
+        age of the tail's record stays right without a new read of the tail (before, its note set the clock late by
+        the whole lag, and the age said 0.0)."""
+        cfg = default_config()
+        a = runs_module.Active("/x", cfg, [], 1000.0, "t", True, 0, runs_module.OutputParser(cfg), runs_module.LiveStats(cfg))
+        ttt = lambda s: int(round(s / TICK_S))
+        runs_module.note_clock(a, 1100.0, ttt(99.99), "tail")
+        runs_module.note_clock(a, 1100.1, ttt(39.99), "reader")                          # 60 s behind
+        self.assertAlmostEqual(a.t0, 1000.01, places=6)
+        self.assertEqual(runs_module.data_age(runs_module.run_clock(a), ttt(99.99), 1100.33), 0.3)
+        self.assertEqual(runs_module.data_age(runs_module.run_clock(a), ttt(60.0), 1100.33), 40.3)   # "40 s ago"
+        runs_module.note_clock(a, 1101.0, ttt(40.5), "reader")                           # it goes on: still no new clock
+        runs_module.note_clock(a, 1101.2, ttt(1.0), "tail")                              # the tail's own 99 s back: new
+        self.assertAlmostEqual(a.t0, 1100.2, places=6)
+
 
 class LiveTailApiTests(WebTestCase):
     async def test_plain_view_takes_the_newest(self):

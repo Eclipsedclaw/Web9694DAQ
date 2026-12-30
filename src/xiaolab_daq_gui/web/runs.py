@@ -109,8 +109,8 @@ class Active:
     clock: tuple | None = None                          # (time, ttt) of the newest data file's first triggers: the
                                                         # trigger times on the clock, for the data's age (v1.0.39)
     t0: float | None = None                             # the clock time of trigger time 0, at the latest: the
-    newest_ttt: int = 0                                 # smallest (time read - trigger time) of the newest records
-                                                        # read so far, and the newest trigger time (v1.0.42)
+    newest_ttt: dict = field(default_factory=dict)      # smallest (time read - trigger time) of the newest records
+                                                        # read so far, and each reader's newest trigger time (v1.0.42)
 
     def path(self, name: str) -> str:
         return os.path.join(self.run_dir, name)
@@ -186,19 +186,23 @@ def data_age(clock: tuple | None, ttt: int | None, now: float) -> float | None:
     return round(max(0.0, now - wall - (int(ttt) - int(ttt0)) * TTT_NS * 1e-9), 1)
 
 
-def note_clock(a: Active, read_at: float, ttt: int) -> None:
+def note_clock(a: Active, read_at: float, ttt: int, source: str = "reader") -> None:
     """Puts the trigger times on the clock by the records read (v1.0.42): a trigger that is in the file at read_at
     came at read_at or before, so trigger time 0 came at read_at - ttt or before; the smallest of these is kept. An
     age is then counted from when testDAQ had a trigger in the file at the soonest: it is never below 0, does not
     jump at a new file, and needs no time of the log (before, the time the server read the line of the new file,
-    which came after its first triggers: too young, often 0.0). The few ms from the board to the file are not in it."""
+    which came after its first triggers: too young, often 0.0). The few ms from the board to the file are not in it.
+    `source` is the reader: "reader" (the counters' reader, which can be far behind, e.g. from file 0 again after a
+    server restart) or "tail" (the end of the file). Each is compared only with its own newest trigger time: one
+    behind the other is no new clock (the older records give later estimates, which min() leaves out)."""
     est = read_at - int(ttt) * TTT_NS * 1e-9
     if est < a.started - CLOCK_SLACK_S:
         return                              # no trigger of this run is that late: a damaged record
-    if a.newest_ttt and int(ttt) < a.newest_ttt - TTT_BACK_S * 1e9 / TTT_NS:
-        a.t0 = None                         # the boards counted from 0 again: a new clock
-        a.newest_ttt = 0
-    a.newest_ttt = max(a.newest_ttt, int(ttt))
+    last = a.newest_ttt.get(source, 0)
+    if last and int(ttt) < last - TTT_BACK_S * 1e9 / TTT_NS:
+        a.t0 = None                         # this reader's boards counted from 0 again: a new clock for every reader
+        a.newest_ttt = {}
+    a.newest_ttt[source] = max(a.newest_ttt.get(source, 0), int(ttt))
     if a.t0 is None or est < a.t0:
         a.t0 = est
 
@@ -582,7 +586,7 @@ class RunManager:
             records = await asyncio.to_thread(self._poll_followers, a)
             if not records:
                 break
-            note_clock(a, time.time(), max(r.ttt for _, r in records[-1024:]))    # the newest of all boards' records
+            note_clock(a, time.time(), max(r.ttt for _, r in records[-1024:]), "reader")    # newest of all boards
             got = True
             for k in range(0, len(records), CHUNK):
                 for path, rec in records[k:k + CHUNK]:
@@ -1064,7 +1068,7 @@ class RunManager:
             newer = any(c not in old or r.ttt > old[c].ttt for c, r in recs.items())
             self._tail = {"active": a, "at": time.monotonic(), "records": {**old, **recs}}
             if recs:
-                note_clock(a, read_at, max(r.ttt for r in recs.values()))
+                note_clock(a, read_at, max(r.ttt for r in recs.values()), "tail")
             if newer:
                 self.live_seq += 1
 
