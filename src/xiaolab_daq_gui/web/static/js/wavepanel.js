@@ -44,7 +44,7 @@ export function wavePanel(app, { onBoard } = {}) {
   const panel = h("section.wave-panel", { "aria-label": t("Waveforms") });       // the plots (the main part of the page)
   const controls = h("div.plot-controls", { "aria-label": t("Plot controls") });  // their controls (the Plot tab)
   const sub = h("div.wave-sub");
-  const ageLine = h("div.wave-sub.num.hidden", { title: t("How old the newest trigger on these plots is: the server puts the board's trigger times on the clock by when the run's data file was opened, and half the time this page waited for the answer is added") });
+  const ageLine = h("div.wave-sub.num.hidden", { title: t("How old the newest trigger on these plots is: the server puts the trigger times on the clock by the soonest it found a trigger in the data file (the few ms from the board to the file are not counted), and half the time this page waited for the answer is added") });
 
   // ---- what to show ----
   // "file" and no file: after Close file, no plot until Live or another file is chosen (also after a reload)

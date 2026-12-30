@@ -161,7 +161,7 @@
  "Histogram: the sample values of the records of the newest second, new every second": "直方图：最新一秒内各记录的采样值，每秒更新",
  "Histogram: the sample values of the {n} records taken so far": "直方图：到目前为止 {n} 个记录的采样值",
  "How often the card's busy time (tbusy) went up: it could not take triggers for a while": "板卡忙碌时间（tbusy）增加的次数：这段时间它不能接收触发",
- "How old the newest trigger on these plots is: the server puts the board's trigger times on the clock by when the run's data file was opened, and half the time this page waited for the answer is added": "这些图上最新的触发有多久了：服务器按运行的数据文件打开的时刻把板卡的触发时间换算成钟表时间，再加上本页面等待回答时间的一半",
+ "How old the newest trigger on these plots is: the server puts the trigger times on the clock by the soonest it found a trigger in the data file (the few ms from the board to the file are not counted), and half the time this page waited for the answer is added": "这些图上最新的触发有多久了：服务器按它在数据文件中最早见到触发的时刻把触发时间换算成钟表时间（从板卡到文件的几毫秒不计在内），再加上本页面等待回答时间的一半",
  "How the thresholds work": "阈值是怎样起作用的",
  "Hz · newest 10 s": "Hz · 最近 10 秒",
  "Idle": "空闲",

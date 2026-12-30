@@ -82,6 +82,64 @@ def parse_records(buf, base_offset: int = 0, with_samples: bool | str = True) ->
     return records, pos
 
 
+MAX_RECORD_BYTES = 1 << 20      # a header that claims more is not one (the longest records: 32,594 samples, 65 kB)
+TAIL_CHAIN = 8                  # valid headers in a row that mark a record start in the middle of a file
+TAIL_SEARCH = 256 << 10         # a record start lies within the first bytes of any piece: the longest record is 65 kB
+
+
+def _record_start(buf, chids: set[int] | None, chain: int = TAIL_CHAIN) -> int | None:
+    """The first even position in buf where `chain` valid record headers follow one after the other (each of a
+    channel in chids, when given), all within buf; None if there is none. buf starts at an even file offset: every
+    record starts at an even offset, as every record is 24 bytes plus 2 per sample (v1.0.42)."""
+    n, unpack = len(buf), HEADER.unpack_from
+    for start in range(0, max(0, min(n - HEADER_SIZE + 1, TAIL_SEARCH)), 2):
+        pos, ok = start, 0
+        while ok < chain and n - pos >= HEADER_SIZE:
+            header, chid, _, _ = unpack(buf, pos)
+            size = header & 0xFFFFFF
+            if ((header >> 24) not in PROTOCOLS or size < HEADER_SIZE or (size - HEADER_SIZE) % 2
+                    or size > MAX_RECORD_BYTES or (chids is not None and chid not in chids)):
+                break
+            pos += size
+            ok += 1
+        if ok == chain:
+            return start
+    return None
+
+
+def newest_in_tail(path: str, nbytes: int, chids: set[int] | None = None) -> tuple[dict[int, Record], int]:
+    """The newest record of each channel in the last nbytes of a .dat file that testDAQ may still be writing, with
+    its samples, and the file's size (v1.0.42: the live plot shows the newest triggers even when the counters' reader
+    is behind). The bytes are read once, from where testDAQ has just written them (the page cache, not the disk); a
+    record start is found in them (TAIL_CHAIN valid headers in a row, of the run's channels), and the headers are
+    followed to the last complete record. Only the newest record of each channel is made. ({}, size) when the bytes
+    hold no record start (a file just begun: the counters' reader shows it)."""
+    with open(path, "rb") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        off = max(0, size - nbytes)
+        off -= off % 2
+        buf = os.pread(fh.fileno(), size - off, off)
+    start = 0 if off == 0 else _record_start(buf, chids)
+    if start is None:
+        return {}, size
+    last, pos, n, unpack = {}, start, len(buf), HEADER.unpack_from
+    while n - pos >= HEADER_SIZE:
+        header, chid, ttt, tbusy = unpack(buf, pos)
+        size_rec = header & 0xFFFFFF
+        if (header >> 24) not in PROTOCOLS or size_rec < HEADER_SIZE or (size_rec - HEADER_SIZE) % 2:
+            break                       # not a record: the rest is not trusted (the counters' reader says why)
+        if n - pos < size_rec:
+            break                       # the record testDAQ is writing now
+        last[chid] = (pos, ttt, tbusy, size_rec, header >> 24)
+        pos += size_rec
+    out = {}
+    for chid, (p, ttt, tbusy, size_rec, protocol) in last.items():
+        nsamps = (size_rec - HEADER_SIZE) // 2
+        samples = np.frombuffer(buf, dtype="<u2", count=nsamps, offset=p + HEADER_SIZE).copy()
+        out[chid] = Record(chid, ttt, tbusy, nsamps, protocol, off + p, samples)
+    return out, size
+
+
 class RawFollower:
     """Follows a growing .dat file: every poll() returns the records completed since the last poll.
 
