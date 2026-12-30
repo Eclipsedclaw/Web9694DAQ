@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.51 (2026-12-31)
+
+- File dialog when last time's folder is gone (2.9): the file dialog shows the data folders when the folder of last time is gone, instead of only an error
+
 ## v1.0.50 (2026-12-31)
 
 - The Chinese page cannot hang at start (2.8): with Chinese chosen, a page whose Chinese texts do not come starts in English after 10 s, with a short note, instead of staying on the start screen
