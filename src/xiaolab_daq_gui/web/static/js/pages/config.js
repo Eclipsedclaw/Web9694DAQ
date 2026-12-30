@@ -89,6 +89,9 @@ export function configPage(root, app) {
   page.appendChild(h("div.page-head", h("h1", t("Configuration")), path, dirty));
   const notice = viewerNotice(app, t("You are watching: the configuration is read-only. Operators edit it."));
   if (notice) page.appendChild(notice);
+  // what needs a look in the configuration loaded (1.4): notes under the title; no box (and no gap) when all is well
+  const warnings = h("div", { style: "display:contents" });
+  page.appendChild(warnings);
   page.appendChild(h("div.toolbar",
     h("button.btn.btn-sm", { type: "button", disabled: !can, onclick: openFile }, icon("folder"), t("Open…")),
     h("button.btn.btn-sm.btn-primary", { type: "button", disabled: !can, onclick: () => save(null) }, icon("download"), t("Save")),
@@ -544,6 +547,10 @@ export function configPage(root, app) {
     setText(path, c.path ? t("File: {path}", { path: c.path }) : t("(not saved)"));
     clear(dirty, unsent ? chip(t("not sent to the server: {why}", { why: unsent }), "critical", "alert") : null,
           c.dirty ? chip(t("changed, not saved"), "warning") : null);
+    const moved = c.raw_moved;              // the file held a run's own folder as its raw data folder (1.4, B2)
+    clear(warnings, moved ? h("div.notice.warn", icon("alert"), h("span.grow",
+      t("The raw data folder in this file, {was}, is the folder of a run: new runs would have been made inside it. It is {now} now (not saved yet).",
+        { was: moved.was, now: moved.now }))) : null);
   }
 
   // ---- files: chosen on the server (any folder it can read; operators only) ----

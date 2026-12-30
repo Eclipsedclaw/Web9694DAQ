@@ -21,7 +21,7 @@ from xiaolab_daq_gui import __version__
 from xiaolab_daq_gui.core.daqconfig import (CHANNELS, CTRL_MODES, GLOBAL_SPECS, IP_PREFIX, MODE_USES, PULSE_LIM_SPEC,
                                             THRESHOLD_SPEC, TRIG_MODES, BoardConfig, ConfigError, DaqConfig,
                                             GlobalConfig, check_config, clean_note, load_config, pulse_lim_value,
-                                            raw_folder, read_note, save_config)
+                                            raw_folder, read_note, run_folder_of, save_config)
 from xiaolab_daq_gui.core.system import memory
 from xiaolab_daq_gui.web.accounts import Accounts, Sessions
 from xiaolab_daq_gui.web.converter import RootConverter
@@ -124,6 +124,7 @@ class Station:
         self._load_activity()
         self.cfg, self.cfg_path, self.cfg_notes = default_config(), "", []
         self.run_note = ""          # the user's note, kept with the configuration and with every run
+        self.raw_moved = None       # {was, now}: the file opened held a run's own folder as its raw data folder (1.4)
         # the version starts at a number of this start (A19: it restarted at 1, so an edit of a page of the server
         # before could pass as made on this version and undo a change made in the file meanwhile)
         self.cfg_dirty, self.cfg_version = False, int(time.time() * 1000) % 2 ** 40
@@ -228,9 +229,22 @@ class Station:
             if not quiet:
                 raise
             return
-        self.cfg, self.cfg_path, self.cfg_notes, self.cfg_dirty = cfg, path, notes, False
+        self.raw_moved = self._raw_out_of_run(cfg, path)
+        self.cfg, self.cfg_path, self.cfg_notes, self.cfg_dirty = cfg, path, notes, self.raw_moved is not None
         self.run_note = read_note(path)
         self.cfg_version += 1
+
+    @staticmethod
+    def _raw_out_of_run(cfg: DaqConfig, path: str) -> dict | None:
+        """A run's own NAME.conf, or its record testdaq.conf, keeps the run's folder <raw>/runNNNNN/dat as its raw data
+        folder: opened as the configuration, the new runs were made inside that run, where the live analysis and the
+        cleanup never look (1.4, B2). The folder above the run is taken instead; {was, now} for the page, else None."""
+        was = cfg.global_config.rawdataFileDir
+        run = run_folder_of(raw_folder(was, os.path.dirname(os.path.abspath(path))))
+        if run is None:
+            return None
+        cfg.global_config.rawdataFileDir = os.path.dirname(run)
+        return {"was": was, "now": cfg.global_config.rawdataFileDir}
 
     def cfg_base(self) -> str | None:
         """The folder of the configuration file: a relative raw data folder counts from there (C9)."""
@@ -239,7 +253,7 @@ class Station:
     def config_payload(self) -> dict:
         cfg = self.cfg
         return {"version": self.cfg_version, "path": self.cfg_path, "dirty": self.cfg_dirty, "notes": self.cfg_notes,
-                "note": self.run_note,
+                "note": self.run_note, "raw_moved": self.raw_moved,
                 "config": config_to_dict(cfg),
                 "problems": [asdict(p) for p in check_config(cfg, check_paths=not self.settings.use_simulator,
                                                              base=self.cfg_base())],
@@ -328,7 +342,7 @@ class Station:
             save_config(self.cfg, path, note=self.run_note)
         except OSError as err:          # a folder that is not there or not writable, a name too long: said so (S3)
             raise ConfigError(f"cannot write {path}: {err.strerror or err}") from None
-        self.cfg_path, self.cfg_dirty = path, False
+        self.cfg_path, self.cfg_dirty, self.raw_moved = path, False, None
         self.activity(user, "saved the configuration", path)
         self._config_changed()
         return path

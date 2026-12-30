@@ -498,6 +498,16 @@ def data_folders(path: str) -> tuple[str, str]:
     return folder, folder
 
 
+def run_folder_of(path: str) -> str | None:
+    """The folder of a run (runNNNNN, or a dated twin) that path is or lies in, by the names on the path (the outermost
+    one), else None. A raw data folder there makes the new runs inside that run (1.4, B2)."""
+    parts = os.path.normpath(path).split(os.sep)
+    for k, part in enumerate(parts):
+        if RUN_FOLDER.fullmatch(part):
+            return os.sep.join(parts[:k + 1])
+    return None
+
+
 def next_run_number(folder: str) -> int:
     """1 + the highest run number in the raw data folder: its run folders (runNNNNN) and the run files in it and
     one or two folders down (runNNNNN/dat, or an older folder holding every run, such as raw/); 0 if there is none.
@@ -575,6 +585,12 @@ def check_config(cfg: DaqConfig, check_paths: bool = True, base: str | None = No
         warn("global.rawdataFileDir", f"folder {folder} does not exist: no matter while the .dat file is not written")
     elif check_paths and g.writeRawFile and not os.access(folder, os.W_OK):
         err("global.rawdataFileDir", f"folder {folder} is not writable")
+    run = run_folder_of(folder)
+    if run is not None:     # e.g. a run's own NAME.conf used as the configuration (1.4, B2)
+        (err if g.writeRawFile else warn)(
+            "global.rawdataFileDir", f"the raw data folder {folder} is inside the folder of run {os.path.basename(run)}: "
+            "new runs would be made inside that run, where the live analysis and the cleanup do not look; take "
+            f"{os.path.dirname(run) or '.'} as the raw data folder")
 
     if not cfg.boards:
         err("boards", "no board in board_config")
