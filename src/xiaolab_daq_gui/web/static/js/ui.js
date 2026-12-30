@@ -309,9 +309,19 @@ export async function chooseFile({ title, want = "file", kinds = ["root", "dat"]
   const filter = segmented([["all", t("ROOT and .dat")], ["root", "ROOT"], ["dat", ".dat"]], store("files.kind") || "all",
                            (v) => { store("files.kind", v); load(folder); });
   const body = h("div.stack", h("div.row", roots, h("span.spacer"), want === "file" ? filter : null), crumbs, list);
-  async function load(dir) {
+  async function load(dir, first = false) {
     let data;
-    try { data = await get("/api/files/list", { dir }); } catch (err) { fail(err); return; }
+    try { data = await get("/api/files/list", { dir }); } catch (err) {
+      // the folder of last time refused by the server (gone after a purge or a move): forgotten, and the data
+      // folders shown instead (2.9, E1: the dialog showed only the error, at every opening)
+      if (first && dir && err.status) {
+        if (store("files.folder") === dir) store("files.folder", null);
+        load("");
+        return;
+      }
+      fail(err);
+      return;
+    }
     folder = data.folder;
     store("files.folder", folder);
     clear(roots, data.roots.map((r) => h("button.btn.btn-sm", { type: "button", title: r.path, onclick: () => load(r.path) },
@@ -348,7 +358,7 @@ export async function chooseFile({ title, want = "file", kinds = ["root", "dat"]
                 run: () => (want === "file" ? (chosen || undefined) : folder) }],
     onOpen: (_m, done) => { finish = done; },
   });
-  load(folder);
+  load(folder, true);
   return result;
 }
 

@@ -337,6 +337,28 @@ class ChineseTextsTests(PageScriptCase):
                     self.assertIn("the page is in English", out["toasts"][0])
 
 
+class FileDialogTests(PageScriptCase):
+    def test_e1_remembered_folder_gone(self):
+        """2.9 (E1): the file dialog (Open file on the Run page, Overview, Timestamps, Data file) starts in the folder
+        of last time; when the server refused it (gone after a purge or a move), the dialog showed only the error,
+        every time. Now that folder is forgotten and the data folders are shown."""
+        out = self.run_page("""
+            import { done, reply, seen, sleep } from "./browser.js";
+            const { chooseFile } = await import("./js/ui.js");
+            localStorage.setItem("xiaolab.files.folder", "/data/old/raw");             // purged since
+            const listing = { roots: [{ label: "raw data", path: "/data/raw" }], folder: "/data/raw", parent: null,
+                              entries: [{ name: "run00001.dat", kind: "dat", size: 10, mtime: 1 }] };
+            globalThis.answer = (url) => (url.includes("dir=") ? reply(403, { error: "/data/old/raw is not in a data folder" })
+                                                                : reply(200, listing));
+            chooseFile({ title: "Open" });
+            await sleep(300);
+            done({ requests: seen.requests, folder: localStorage.getItem("xiaolab.files.folder"), toasts: seen.toasts,
+                   shown: document.body.textContent.includes("run00001.dat") });
+        """)
+        self.assertEqual(out["requests"], ["/api/files/list?dir=%2Fdata%2Fold%2Fraw", "/api/files/list"])
+        self.assertEqual((out["folder"], out["shown"], out["toasts"]), ("/data/raw", True, []))
+
+
 class JobListPageTests(PageScriptCase):
     def test_d4_page_keeps_a_short_job_list(self):
         """2.2 (D4), on the page: it kept every job it was told of, so the list of a page left open grew without end
