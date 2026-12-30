@@ -455,6 +455,7 @@
  "asked for the events of a file": "请求了一个文件的事例",
  "at": "位置",
  "bandwidth (MB/s)": "带宽 (MB/s)",
+ "baseline": "基线",
  "brdID of the card: chid = 10000 + 10 × brdID + channel": "板卡的 brdID：chid = 10000 + 10 × brdID + 通道",
  "building events · {p} %": "构建事例中 · {p} %",
  "busy counter of the channel: its total busy time, in 4 ns ticks": "通道的忙碌计数器：累计忙碌时间，单位为 4 ns",
