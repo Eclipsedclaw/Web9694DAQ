@@ -284,6 +284,25 @@ class SignInWaitTests(WebTestCase):
         self.assertEqual(len(failed), 2)                # the tries refused at once were not checked: no parallel guesses
 
 
+class SkipLinkTests(PageScriptCase):
+    def test_e11_reload_after_the_skip_link(self):
+        """2.7 (E11): after the "Skip to the page" link the address ends in #main, and a reload (also a language
+        change or a sign-in) showed no page: the router stopped for "main". Now #main means no page chosen: the page
+        of before comes back and the address names it. The link itself still changes no page (P18)."""
+        out = self.run_page("""
+            import { bootApp, done, fireWindow, seen } from "./browser.js";
+            localStorage.setItem("xiaolab.page", "config");          // the page shown before the reload
+            location.hash = "#main";
+            await bootApp();
+            const reloaded = { made: [...seen.made], hash: location.hash };
+            location.hash = "#main";                                  // the link, clicked on that page
+            fireWindow("hashchange");
+            done({ reloaded, link: { made: seen.made, hash: location.hash } });
+        """, PAGE_STUBS)
+        self.assertEqual(out["reloaded"], {"made": ["config"], "hash": "#config"})
+        self.assertEqual(out["link"], {"made": ["config"], "hash": "#config"})
+
+
 class JobListPageTests(PageScriptCase):
     def test_d4_page_keeps_a_short_job_list(self):
         """2.2 (D4), on the page: it kept every job it was told of, so the list of a page left open grew without end

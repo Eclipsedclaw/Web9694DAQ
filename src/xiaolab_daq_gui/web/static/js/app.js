@@ -330,8 +330,10 @@ async function changePassword() {
 const MOVED = { waveforms: "run", overview: "tools" };     // pages that became parts of others (v1.0.2, v1.0.5)
 
 function route(force = false) {
-  let id = (location.hash || "").slice(1) || store("page") || "run";
-  if (id === "main") return;          // the "Skip to the page" link: no page change (P18)
+  // "#main" is the "Skip to the page" link's: no page chosen, so the page shown stays (P18), and after a reload the
+  // page of before comes back (2.7, E11: the router stopped for it, and no page was shown)
+  const asked = (location.hash || "").slice(1);
+  let id = (asked === "main" ? app.pageId : asked) || store("page") || "run";
   if (id === "overview") store("tools.open.overview", "1");    // the Overview is the first tool now
   id = MOVED[id] || id;
   const def = PAGES.find((p) => p.id === id && (!p.admin || app.can("admin"))) || PAGES[0];
