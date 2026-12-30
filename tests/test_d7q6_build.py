@@ -72,8 +72,9 @@ exec /usr/bin/python3 "$@"
 '''
 
 PIP = '''"""Stand-in for pip in the build.sh tests: installs nothing, notes the version the install folder holds now, and
-fails if the file pip_fails is in the test folder."""
-import os, sys
+fails if the file pip_fails is in the test folder. A file during_build.json there becomes the service account's
+sequence file now: a sequence started on the page while the build is made."""
+import os, pwd, sys
 top = os.environ["XIAOLAB_BUILD_TEST"]
 try:
     with open(os.path.join(top, "opt", "XIAOLAB_DAQ_WEB", "BUILD_INFO")) as f:
@@ -82,6 +83,10 @@ except (OSError, IndexError):
     seen = "nothing"
 with open(os.path.join(top, "pip.log"), "a") as f:
     f.write(seen + "\\n")
+if os.path.exists(os.path.join(top, "during_build.json")):
+    state = os.path.join(top + pwd.getpwuid(os.getuid()).pw_dir, ".local", "state", "xiaolab_daq_gui")
+    os.makedirs(state, exist_ok=True)
+    os.replace(os.path.join(top, "during_build.json"), os.path.join(state, "sequence.json"))
 sys.exit(1 if os.path.exists(os.path.join(top, "pip_fails")) else 0)
 '''
 
@@ -285,6 +290,21 @@ class BuildScriptTests(unittest.TestCase):
         self.assertIn("nothing was installed", p.stderr)
         self.assertEqual(self.pip_saw(), "v1.0.0")
         self.assertEqual((self.installed(), len(self.started()), self.opt()), ("v1.0.0", 3, ["XIAOLAB_DAQ_WEB"]))
+
+    def test_d7q8_sequence_started_during_the_build(self):
+        """D7Q8 (senior): a sequence started on the page while the update is built (about a minute) is seen too:
+        build.sh looks again right before it stops the service; then nothing is installed and nothing restarts."""
+        self.build("--service-user", ME.pw_name)
+        unit = read(self.unit)
+        going = dict(id="20261231_000000", by="bob", state="running", index=0, labels=["repeat"] * 3, runs=[])
+        write(os.path.join(self.sys, "during_build.json"), json.dumps(going))
+        self.version("1.0.1")
+        p = self.build(ok=False)
+        self.assertIn("a run sequence is going (sequence 20261231_000000 by bob, run 1 of 3)", p.stderr)
+        self.assertIn("nothing was installed", p.stderr)
+        self.assertEqual((self.installed(), self.opt()), ("v1.0.0", ["XIAOLAB_DAQ_WEB"]))
+        self.assertEqual(self.states(), ["stopped: nothing in place", f"started: v1.0.0 {self.dest}/SJTU_XIAOLAB"])
+        self.assertEqual(read(self.unit), unit)
 
 
 class BuildDocsTests(unittest.TestCase):
