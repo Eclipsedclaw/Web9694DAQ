@@ -337,5 +337,27 @@ class EndingPhaseTextTests(PageScriptCase):
         self.assertEqual(out["text"], "Reading the last data")
 
 
+# ---- C15 ----
+class KillCheckTests(unittest.TestCase):
+    """C15: Kill's last resort (testDAQ's pid not known) sent SIGKILL to the wrapper's pid without looking whether that
+    process is still the run's wrapper: a pid used again by another program was killed."""
+
+    def test_only_the_wrapper(self):
+        root = folder("c15")
+        rm = runs_module.RunManager(station(root))
+        cfg = default_config()
+        other = subprocess.Popen([shutil.which("sleep"), "30"])     # a program that got the wrapper's old pid
+        try:
+            rm.active = runs_module.Active(root, cfg, [], time.time() - 100, "t", False, other.pid, OutputParser(cfg),
+                                           LiveStats(cfg), stop_sent_at=time.time() - 60)
+            with self.assertRaises(runs_module.RunError):
+                rm.kill("oper1")
+            time.sleep(0.2)
+            self.assertIsNone(other.poll())                         # still running
+        finally:
+            other.kill()
+            other.wait()
+
+
 if __name__ == "__main__":
     unittest.main()

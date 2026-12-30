@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.111 (2026-12-31)
+
+- Kill checks the process it ends (C15): Kill can no longer end another program that got the old process number of the run's wrapper
+
 ## v1.0.110 (2026-12-31)
 
 - Reading the last data is shown (C10): while the last data of an ended run are read (up to 10 s), the page shows "Reading the last data" and Stop and Kill are off; Stop no longer answers with an error then, and with a sequence going it stays on and ends the sequence
