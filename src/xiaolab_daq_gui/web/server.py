@@ -111,7 +111,8 @@ def api(level: str = "viewer"):
 async def body(request: web.Request) -> dict:
     try:
         data = await request.json()
-    except (ValueError, RecursionError):            # RecursionError: nested too deeply (S1)
+    except (ValueError, RecursionError, LookupError):   # RecursionError: nested too deeply (S1); LookupError: a
+                                                        # charset Python does not know (D11), was a bare 500
         raise ValueError("the request is not JSON")
     if not isinstance(data, dict):
         raise ValueError("the request is not a JSON object")
@@ -129,7 +130,8 @@ def me(request: web.Request) -> dict:
 def whole(data: dict, key: str, default=None, lo=None, hi=None) -> int:
     """data[key] as a whole number from a JSON body (absent: default); anything else is a 400 (S6)."""
     value = data.get(key, default)
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value != int(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
+            or value != int(value):          # Infinity (JSON allows it): int() raised OverflowError, a bare 500 (D10)
         raise ValueError(f"{key} must be a whole number")
     value = int(value)
     if lo is not None and value < lo or hi is not None and value > hi:
