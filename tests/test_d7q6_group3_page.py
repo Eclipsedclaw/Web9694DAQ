@@ -268,5 +268,169 @@ class HiddenTabTests(PageCase):
         self.assertEqual(out, {"hidden": 0, "shown": 1, "errors": []})
 
 
+class AgeLineTests(PageCase):
+    def test_e7_no_false_age_after_pause_or_a_view_switch(self):
+        """E7: the line "Newest trigger shown: N s ago" counts on from the newest view shown. After a view switch
+        (Combined and back) or Pause and on again, it went on from the view shown before, until the next answer came:
+        "312 s ago, so the plots lag behind the run" after 5 minutes away, for as long as that answer took. Now the
+        line waits for the next view."""
+        out = self.run_page(PANEL + r"""
+            let perf = 1_000_000;                                   // the page's performance.now(), moved by the test
+            performance.now = () => perf;
+            localStorage.setItem("xiaolab.wave.sel.1", "[0]");
+            const app = { state: { run: RUN, config: { config: { boards: [CARD] } } } };
+            let seq = 3, hold = false;
+            const held = [];
+            const fresh = () => reply(200, { ...liveView([record(0)]), seq: ++seq, data_age_s: 0.3 });
+            globalThis.answer = () => (hold ? new Promise((ok) => held.push(ok)) : fresh());     // hold: a slow tunnel
+            const panel = wavePanel(app);
+            const line = panel.el.children[1];                      // how old the newest trigger shown is
+            const text = () => (line.classList.contains("hidden") ? "" : line.textContent);
+            const age = async () => { for (let i = 0; i < 100 && !text(); i++) await sleep(20); return text(); };
+            const live = await age();
+            byText(panel.controls, "BUTTON", "Combined").fire("click");      // the Combined view for 5 minutes
+            perf += 312_000;
+            hold = true;
+            byText(panel.controls, "BUTTON", "Channels").fire("click");      // back: the plots are asked for
+            const back = text();
+            hold = false;
+            held.splice(0).forEach((ok) => ok(fresh()));
+            const again = await age();
+            const pause = byText(panel.controls, "BUTTON", "Pause");
+            pause.fire("click");                                    // Pause for 5 minutes
+            await sleep(50);
+            perf += 312_000;
+            hold = true;
+            pause.fire("click");                                    // on again: the plots are asked for
+            await sleep(1200);                                      // the panel's 1-s timer shows the line
+            done({ live, back, again, resumed: text() });
+        """)
+        now = "Newest trigger shown: 0.3 s ago"
+        self.assertEqual(out, {"live": now, "back": "", "again": now, "resumed": "", "errors": []})
+
+
+class RunEndTests(PageCase):
+    def test_e8_age_marks_go_when_the_run_ends(self):
+        """E8: a plot whose newest record is older than 5 s says so ("7 s ago") while a run goes. At the run's end the
+        server's live view does not change, so the page's "anything new?" got "the same" every second and the marks
+        stayed, frozen. Now the panel asks for the plots once more in full when the run has ended."""
+        out = self.run_page(PANEL + r"""
+            localStorage.setItem("xiaolab.wave.sel.1", "[0]");
+            const app = { state: { run: RUN, config: { config: { boards: [CARD] } } } };
+            const view = (running) => liveView([record(0, { age_s: running ? 7.2 : null })], { running });
+            globalThis.answer = (url) => reply(200, url.includes("since=") ? { same: true, seq: 3 } : view(Boolean(app.state.run.active)));
+            const panel = wavePanel(app);
+            const marks = () => cardsOf(panel.el)[0].chips.map((c) => c.text);
+            for (let i = 0; i < 100 && !marks().length; i++) await sleep(20);
+            const running = marks();
+            app.state.run = { active: false, last: { run_dir: RUN.run_dir, cards: [CARD] } };    // the run has ended
+            panel.update("run");
+            await sleep(1500);                                      // the panel's timer: nothing new since
+            done({ running, ended: marks() });
+        """)
+        self.assertEqual(out, {"running": ["7 s ago"], "ended": [], "errors": []})
+
+
+class PauseCopyTests(PageCase):
+    def test_e9_pause_that_kept_nothing_says_so(self):
+        """E9: Pause asks the server for every sample of the plots shown; when that failed, the page said "paused: the
+        records kept at Pause" with nothing kept (zoom and Measure then had nothing to work on), and no message. Now it
+        says why, and Pause is let go: the plots go on live, and Pause can be pressed again."""
+        out = self.run_page(PANEL + r"""
+            localStorage.setItem("xiaolab.wave.sel.1", "[0]");
+            const app = { state: { run: RUN, config: { config: { boards: [CARD] } } } };
+            globalThis.answer = (url) => (url.includes("full=1") ? reply(500, { error: "the records could not be read" })
+                                                                : reply(200, liveView([record(0)])));
+            const panel = wavePanel(app);
+            await sleep(100);
+            const pause = byText(panel.controls, "BUTTON", "Pause");
+            pause.fire("click");
+            await sleep(300);
+            done({ toasts: toastTexts(), pressed: pause.getAttribute("aria-pressed"),
+                   paused: panel.el.children[0].textContent.includes("paused") });
+        """)
+        self.assertEqual(out, {"toasts": ["Pause could not keep the records (the records could not be read): the plots go on live"],
+                               "pressed": "false", "paused": False, "errors": []})
+
+
+class EnlargedTests(PageCase):
+    def test_e10_e18_enlarged_channel_follows_the_channels_shown(self):
+        """E10: with one channel enlarged, choosing a board whose channels shown leave it out hid every plot (the plot
+        area stayed empty). E18: closing the enlarged plot with its ×, or leaving its channel out with Channels…,
+        showed the other plots again, but their icons and the "Show all channels" button stayed as for one channel.
+        Now a channel that is no longer shown is no longer enlarged, with the right icons and without that button."""
+        out = self.run_page(PANEL + r"""
+            const { icon } = await import("./js/ui.js");
+            const CARD2 = { ...CARD, brdID: 2, IP: "10.0.0.12" };
+            localStorage.setItem("xiaolab.wave.sel.2", "[0,1]");               // board 2 shows channels 0 and 1
+            const app = { state: { run: { ...RUN, cards: [CARD, CARD2] }, config: { config: { boards: [CARD, CARD2] } } } };
+            globalThis.answer = () => reply(200, { same: true, seq: 3 });        // the plots' data do not matter here
+            const panel = wavePanel(app);
+            const cards = byClass(panel.el, "wave"), head = (k) => cards[k].children[0];
+            const expandD = icon("expand").children[0].getAttribute("d");
+            const allBtn = byText(panel.controls, "BUTTON", "Show all channels");
+            const state = () => ({
+              shown: cards.map((c, k) => (c.classList.contains("hidden") ? -1 : k)).filter((k) => k >= 0),
+              icons: [...new Set(cards.map((c, k) => (head(k).children[4].children[0].children[0].getAttribute("d") === expandD ? "expand" : "shrink")))],
+              all: !allBtn.classList.contains("hidden") });
+            const board = byLabel(panel.controls, "Board");
+            head(5).children[4].fire("click");                     // channel 5 alone
+            const enlarged = state();
+            board.value = "2";                                     // E10: board 2, which does not show channel 5
+            board.fire("change");
+            const otherBoard = state();
+            board.value = "1";
+            board.fire("change");
+            head(5).children[4].fire("click");
+            head(5).children[5].fire("click");                     // E18: its plot closed with ×
+            const closed = state();
+            head(3).children[4].fire("click");
+            findAll(panel.controls, (n) => n.getAttribute("title") === "Choose the channels to show")[0].fire("click");
+            byClass(panel.controls, "chan-grid")[0].children[3].fire("click");     // E18: channel 3 left out with Channels…
+            done({ enlarged, otherBoard, closed, unpicked: state() });
+        """)
+        self.assertEqual(out, {"enlarged": {"shown": [5], "icons": ["shrink"], "all": True},
+                               "otherBoard": {"shown": [0, 1], "icons": ["expand"], "all": False},
+                               "closed": {"shown": [0, 1, 2, 3, 4, 6, 7], "icons": ["expand"], "all": False},
+                               "unpicked": {"shown": [0, 1, 2, 4, 6, 7], "icons": ["expand"], "all": False},
+                               "errors": []})
+
+
+# the pages, for the tests of app.js: each notes that it was made and what it was told
+RESYNC_STUBS = {f"pages/{p}.js": ('export function %sPage() { globalThis.seen.made.push("%s"); '
+                                  'return { update(type) { globalThis.seen.updates.push(type); } }; }\n') % (p, p)
+                for p in ("run", "config", "tools", "settings", "users")}
+
+
+class ResyncTests(PageCase):
+    def test_e3_page_kept_when_the_connection_comes_back(self):
+        """E3: every "hello" after the first (the live connection made again after a stall, or a page that fell
+        behind the server's messages) built the page anew: Pause, a zoom, the Measure range and a file's trigger (back
+        to 0) were lost, after a 15 s stall of the ssh tunnel. Now the page stays and is told the whole state as its
+        usual messages; another user or role still gets the page built anew."""
+        out = self.run_page(r"""
+            import { ME, STATE, bootApp, done, fastTimers, reply, seen, send, sleep, sockets } from "./browser.js";
+            fastTimers(50);                                         // the page's waits (before connecting again), shortened
+            seen.updates = [];
+            const ws = await bootApp();                             // the first hello: the Run page is made
+            const run = { active: true, phase: "running", t: 10, runtime: 1800, run_dir: "/runs/x", cards: [] };
+            send(ws, { type: "hello", me: ME, state: { ...STATE, run } });       // the page fell behind: the whole state
+            const fellBehind = { made: [...seen.made], updates: [...seen.updates] };
+            ws.onclose();                                           // the connection is lost (a stalled tunnel), and made again
+            for (let i = 0; i < 100 && sockets.length < 2; i++) await sleep(10);
+            sockets[1].readyState = 1;
+            send(sockets[1], { type: "hello", me: ME, state: { ...STATE, run } });
+            const reconnected = [...seen.made];
+            const OPER = { ...ME, user: "oper1", role: "operator", can: { view: true, control: true, admin: false } };
+            send(sockets[1], { type: "hello", me: OPER, state: STATE });          // signed in as someone else meanwhile
+            done({ fellBehind, reconnected, other: [...seen.made], app: window.xiaolab.state.run === null });
+        """, browser=test_d7q6_page.FAKE_BROWSER, stubs=RESYNC_STUBS)
+        self.assertEqual(out["fellBehind"]["made"], ["run"])
+        self.assertEqual(sorted(set(out["fellBehind"]["updates"])),
+                         sorted(["log_reset", "log", "run", "stats", "config", "settings", "links", "root", "root_done",
+                                 "memory", "roots", "sequence", "job"]))
+        self.assertEqual((out["reconnected"], out["other"], out["app"]), (["run"], ["run", "run"], True))
+
+
 if __name__ == "__main__":
     unittest.main()

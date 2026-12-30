@@ -256,6 +256,7 @@
  "Password changed; other browsers were signed out": "密码已修改；其他浏览器已退出登录",
  "Path on the server": "服务器上的路径",
  "Pause": "暂停",
+ "Pause could not keep the records ({err}): the plots go on live": "暂停未能保留记录（{err}）：图像继续实时显示",
  "People who are not signed in may look in, as viewers": "未登录的人可以以查看者身份查看",
  "Plot": "绘图",
  "Plot controls": "绘图控制",

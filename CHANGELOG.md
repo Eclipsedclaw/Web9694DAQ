@@ -8,6 +8,14 @@ the new version.
 
 ## Unreleased
 
+## v1.0.91 (2026-12-31)
+
+- Live page keeps its state (E3, E7-E10, E18): when the connection to the server comes back (e.g. after the ssh tunnel stalls), the page stays as it was: Pause, a zoom, the Measure range and a file's trigger are kept
+- After Pause, a switch to Combined and back, or Live/File, the "Newest trigger shown" line no longer shows a false "312 s ago, so the plots lag behind the run"; it waits for the next view (E7)
+- When a run ends, a channel's "7 s ago" mark goes away instead of staying frozen (E8)
+- If Pause cannot keep the records, a message says why and the plots go on live, instead of an empty pause (E9)
+- With one channel enlarged, choosing a board that does not show it no longer leaves the plot area empty, and closing it with × or leaving it out in Channels… brings back the normal icons and hides "Show all channels" (E10, E18)
+
 ## v1.0.90 (2026-12-31)
 
 - Live page controls fixed (E4, E5, E6, E15, E17): a zoomed live histogram stays zoomed (before, its zoom was reset nearly every second when pulses changed the bin width)

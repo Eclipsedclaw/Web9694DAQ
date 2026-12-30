@@ -19,7 +19,7 @@ import { get, post } from "./api.js";
 import { T, t } from "./i18n.js";
 import { ADC_MAX, MV_PER_ADC, SAMPLE_NS, WavePlot, XYPlot, fmtTime } from "./plots.js";
 import { Ring, SampleHistogram, envelope, measure, powerSpectrum, scaledPower, spectrumDb } from "./dsp.js";
-import { basename, chip, chooseFile, clear, fail, fmtInt, fmtNum, h, icon, runCards, segmented, setText, splitter, store } from "./ui.js";
+import { basename, chip, chooseFile, clear, fail, fmtInt, fmtNum, h, icon, runCards, segmented, setText, splitter, store, toast } from "./ui.js";
 import { channelPicker, defaultChannels, rangesText } from "./chanpick.js";
 import { combinedView } from "./combined.js";
 
@@ -233,6 +233,7 @@ export function wavePanel(app, { onBoard } = {}) {
     viewMode = v;
     store("wave.view", v);
     viewSeg.set(v);
+    shownAge = null;              // the age line waits for the next view (E7)
     const comb = v === "combined";
     for (const x of [boardGroup, chanGroup, howStack, sub, body]) x.classList.toggle("hidden", comb);
     if (comb) togglePicker(false);
@@ -261,7 +262,6 @@ export function wavePanel(app, { onBoard } = {}) {
   function setSel(list) {
     sel = [...new Set(list)].filter((c) => c >= 0 && c < CHANNELS).sort((a, b) => a - b);
     store(`wave.sel.${boardSel.value}`, JSON.stringify(sel));
-    if (enlarged !== null && !sel.includes(enlarged)) enlarged = null;
     setText(pickText, sel.length ? `${rangesText(sel)} (${sel.length})` : t("none"));
     showCards();
     load(true);
@@ -282,6 +282,10 @@ export function wavePanel(app, { onBoard } = {}) {
 
   // the cards of the channels shown (in channel order), the others hidden; with none, a notice says what to do
   function showCards() {
+    // a channel enlarged that is not shown any more (another board, its ×, Channels…) is not enlarged any more,
+    // with the icons and buttons of all channels (E10: another board then hid every plot; E18: the icons and
+    // "Show all channels" stayed as for one channel)
+    if (enlarged !== null && !sel.includes(enlarged)) { enlarge(null); return; }
     // after Close file, or a file without any waveform (P14: the plots before stayed on screen): no plot
     const empty = source === "file" && file && fileInfo && !Object.keys(fileInfo.boards || {}).length;
     const noFile = (source === "file" && !file) || empty;
@@ -300,7 +304,6 @@ export function wavePanel(app, { onBoard } = {}) {
 
   // a plot closed: its channel leaves the channels shown, so the server is not asked for it any more
   function closeCard(c) {
-    if (enlarged !== null) enlarged = null;
     if (frozen) frozen = { ...frozen, channels: frozen.channels.filter((ch) => ch.ch !== c) };
     setSel(sel.filter((k) => k !== c));
     showPick();
@@ -452,6 +455,7 @@ export function wavePanel(app, { onBoard } = {}) {
     opening += 1;                                     // a file still being read is not shown after all
     source = v;
     compared = null;
+    shownAge = null;                                  // the age line waits for the next live view (E7)
     store("wave.source", v);
     resetZoom();
     if (v === "file") await openFile(file); else { fileInfo = null; fillBoards(); showCards(); showControls(); retake(); combo.sourceChanged(); }
@@ -602,6 +606,7 @@ export function wavePanel(app, { onBoard } = {}) {
 
   // ---- data ----
   let seq = null, busy = false, again = false, gone = false;
+  let runGoing = Boolean(app.state.run && app.state.run.active);    // a run went at the last "run" message (E8)
   let rtt = 0, shownAge = null;   // live: the newest request's round trip (ms); the age of the data shown, and when
   // live, the means, FFT and histograms are the server's, of the newest second (v1.0.39): which ("" the record)
   function aggKind() { return source !== "live" || (plotMode === "wave" && avgN === 1) ? "" : plotMode === "wave" ? "mean" : plotMode; }
@@ -654,6 +659,9 @@ export function wavePanel(app, { onBoard } = {}) {
   // live view moves on). Another board, plot type or average at Pause takes the newest again ----
   function setPaused(on) {
     paused = on;
+    // the age line waits for the next live view: it counted on from the view shown before (E7: after Pause and on
+    // again, or a view switch, "312 s ago, so the plots lag behind the run" until the next answer came)
+    shownAge = null;
     pauseBtn.classList.toggle("on", on);
     pauseBtn.setAttribute("aria-pressed", on ? "true" : "false");
     if (on) { if (source === "live") freeze(); showControls(); return; }
@@ -672,6 +680,12 @@ export function wavePanel(app, { onBoard } = {}) {
       const kind = aggKind();
       view = await get("/api/live/waveforms", { channels: sel.join(","), full: 1, board: boardSel.value, agg: kind || undefined, n: kind ? avgN : undefined });
     } catch (err) {
+      // nothing kept: the page says why, and Pause is let go, so the plots go on live (E9: it said "paused: the
+      // records kept at Pause" with nothing kept, zoom and Measure had nothing to work on, and no message came)
+      if (my === freezing && !gone && paused && source === "live") {
+        toast(t("Pause could not keep the records ({err}): the plots go on live", { err: err && err.message ? err.message : String(err) }), "error");
+        setPaused(false);
+      }
       return;
     }
     if (my !== freezing || gone || !paused || source !== "live") return;
@@ -923,7 +937,15 @@ export function wavePanel(app, { onBoard } = {}) {
     board: () => Number(boardSel.value),
     update(type) {
       if (type === "config") { fillBoards(); showCards(); showControls(); }
-      if (type === "run") { fillBoards(true); showControls(); showWaiting(); }
+      if (type === "run") {
+        fillBoards(true); showControls(); showWaiting();
+        // the run has ended: the plots are asked for once more in full. The server's live view does not change at a
+        // run's end, so "anything new?" got "the same" every second, and the marks of a run going (a channel's "7 s
+        // ago") stayed, frozen (E8)
+        const going = Boolean(app.state.run && app.state.run.active);
+        if (runGoing && !going && source === "live") load(true);
+        runGoing = going;
+      }
       combo.update(type);
     },
     restyle() { cards.forEach((c) => { c.plot.restyle(); c.plot.setRange(range); c.plot.setShow(lines); c.plot.setMouse(mouse); c.plot.setSpan(span); if (c.xy) c.xy.restyle(); }); load(true); combo.restyle(); },
