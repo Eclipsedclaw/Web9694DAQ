@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.63 (2026-12-31)
+
+- Note warning during a sequence (1.14): while a run sequence goes, the Configuration page says under Open… that opening another configuration or editing the note changes the note of the sequence's later runs (the behaviour stays as you chose in D7Q6)
+
 ## v1.0.62 (2026-12-31)
 
 - A hanging testDAQ is stopped (1.12): a testDAQ still running 2 minutes after its run time gets Stop from the server, and Kill 5 minutes later; the run is marked failed with the reason, and the activity log has a "run overdue" line (in 56 full runs, testDAQ's last write came at most 5.2 s after the run time)
