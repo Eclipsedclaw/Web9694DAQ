@@ -4,15 +4,29 @@
 let lang = "en";
 let zh = {};
 const missing = new Set();
+const ZH_WAIT_MS = 10000;       // zh.json (about 70 kB) not here after this long will not come (a stalled tunnel)
 
+// false: Chinese was chosen but its texts did not come in time or came broken, so the page is in English (2.8, E12:
+// without a time limit or error handling the start screen stayed, with no message)
 export async function loadLanguage(choice) {
   lang = choice === "zh" ? "zh" : "en";
   if (lang === "zh" && !Object.keys(zh).length) {
     const v = document.body.dataset.version || "";
-    const res = await fetch(`/static/i18n/zh.json?v=${v}`, { credentials: "same-origin" });
-    zh = res.ok ? await res.json() : {};
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), ZH_WAIT_MS);
+    try {
+      const res = await fetch(`/static/i18n/zh.json?v=${v}`, { credentials: "same-origin", signal: stop.signal });
+      if (!res.ok) throw new Error(`${res.status}`);
+      zh = await res.json();
+    } catch (err) {
+      zh = {};
+      lang = "en";
+    } finally {
+      clearTimeout(timer);
+    }
   }
   document.documentElement.setAttribute("lang", lang === "zh" ? "zh-CN" : "en");
+  return choice !== "zh" || lang === "zh";
 }
 
 export function language() { return lang; }

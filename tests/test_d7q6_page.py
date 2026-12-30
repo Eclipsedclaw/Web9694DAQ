@@ -303,6 +303,40 @@ class SkipLinkTests(PageScriptCase):
         self.assertEqual(out["link"], {"made": ["config"], "hash": "#config"})
 
 
+class ChineseTextsTests(PageScriptCase):
+    def test_e12_chinese_that_does_not_come(self):
+        """2.8 (E12): with Chinese chosen, zh.json was fetched without a time limit and without error handling: over
+        a stalled tunnel, or with a bad answer, the start screen stayed with no message. Now the page starts in English
+        after the time limit, with a short note; Chinese that comes is used as before."""
+        for case in ("stalled", "error", "broken", "comes"):
+            with self.subTest(case):
+                out = self.run_page("""
+                    import { ME, done, fastTimers, reply, seen, sleep, sockets, stalled } from "./browser.js";
+                    localStorage.setItem("xiaolab.lang", "zh");
+                    fastTimers(50);                                    // the page's time limits, shortened
+                    globalThis.answer = (url, opts) => {
+                      if (url.startsWith("/api/me")) return reply(200, ME);
+                      if (CASE === "stalled") return stalled(opts);
+                      if (CASE === "error") return reply(502, { error: "bad gateway" });
+                      if (CASE === "comes") return reply(200, { "Run": "运行" });
+                      return { ok: true, status: 200, json: async () => { throw new SyntaxError("Unexpected token <"); } };
+                    };
+                    const { t } = await import("./js/i18n.js");
+                    await import("./js/app.js");
+                    await sleep(500);
+                    done({ requests: seen.requests.map((u) => u.split("?")[0]), lang: document.documentElement.getAttribute("lang"),
+                           toasts: seen.toasts, sockets: sockets.length, errors: seen.errors, run: t("Run") });
+                """.replace("CASE", json.dumps(case)), PAGE_STUBS)
+                self.assertEqual(out["requests"], ["/static/i18n/zh.json", "/api/me"])
+                self.assertEqual((out["sockets"], out["errors"]), (1, []))         # the page went on
+                if case == "comes":
+                    self.assertEqual((out["lang"], out["run"], out["toasts"]), ("zh-CN", "运行", []))
+                else:
+                    self.assertEqual((out["lang"], out["run"]), ("en", "Run"))       # in English, and says so
+                    self.assertEqual(len(out["toasts"]), 1)
+                    self.assertIn("the page is in English", out["toasts"][0])
+
+
 class JobListPageTests(PageScriptCase):
     def test_d4_page_keeps_a_short_job_list(self):
         """2.2 (D4), on the page: it kept every job it was told of, so the list of a page left open grew without end
