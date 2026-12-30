@@ -21,7 +21,7 @@ from dataclasses import asdict, fields
 from xiaolab_daq_gui import __version__
 from xiaolab_daq_gui.core.daqconfig import (CHANNELS, CTRL_MODES, GLOBAL_SPECS, IP_PREFIX, MODE_USES, PULSE_LIM_SPEC,
                                             THRESHOLD_SPEC, TRIG_MODES, BoardConfig, ConfigError, DaqConfig,
-                                            GlobalConfig, check_config, clean_note, config_from_text, note_from_text,
+                                            GlobalConfig, check_config, clean_note, config_from_text, config_to_text, note_from_text,
                                             pulse_lim_value, raw_folder, read_config_text, run_folder_of, save_config)
 from xiaolab_daq_gui.core.system import memory
 from xiaolab_daq_gui.web.accounts import Accounts, Sessions
@@ -418,6 +418,14 @@ class Station:
         if not (path or self.cfg_path):
             raise ConfigError("give a file name to save the configuration in")
         path = self.save_target(path or self.cfg_path)
+        try:                            # only a file that reads back as this configuration (B10: a mask of -1 was
+            again = config_from_text(config_to_text(self.cfg))[0]       # written "0x-1", which no reader takes)
+        except ConfigError:
+            again = None
+        if again != self.cfg:
+            why = [p.message for p in check_config(self.cfg, check_paths=False) if p.level == "error"][:3]
+            raise ConfigError("not saved: the file would not read back as this configuration"
+                              + (f" ({'; '.join(why)})" if why else ""))
         try:
             save_config(self.cfg, path, note=self.run_note)
         except OSError as err:          # a folder that is not there or not writable, a name too long: said so (S3)
