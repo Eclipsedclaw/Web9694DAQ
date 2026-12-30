@@ -290,9 +290,18 @@ export function configPage(root, app) {
     return [h("span.label", label), h("div.row.nowrap", control), hint ? h("span.hint.hint-cell", hint) : null].filter(Boolean);
   }
 
+  // An empty or half-typed field ("-" and "1e" give the value "" too) is not sent: Number("") is 0, so a threshold
+  // cleared to retype it reached the server as 0, and the channel triggered on noise (1.3, B4). It stays marked, as a
+  // record limit out of range does, until it holds a number.
   function number(get, set, where, lo = 0, hi = 65535, width) {
     const el = h("input.input.num", { type: "number", min: String(lo), max: String(hi), value: String(get()), disabled: !can,
-                                      oninput: () => { const v = Number(el.value); if (Number.isFinite(v)) { set(Math.round(v)); edited(); } } });
+                                      oninput: () => {
+                                        const raw = el.value.trim(), v = Number(raw);
+                                        const ok = raw !== "" && !el.validity.badInput && Number.isFinite(v);
+                                        el.dataset.bad = ok ? "" : "1";
+                                        el.classList.toggle("invalid", !ok);
+                                        if (ok) { set(Math.round(v)); edited(); }
+                                      } });
     if (width) el.style.width = width;
     if (where) inputs[where] = el;
     return el;
@@ -457,8 +466,8 @@ export function configPage(root, app) {
               h("div.field", h("label", t("Threshold in ADC counts from each channel's own baseline (1 count ≈ 0.11 mV), not an ADC level: 100 means 100 counts above the baseline for positive pulses, below it for negative ones")), input)),
       actions: [{ label: t("Cancel"), value: null },
                 { label: t("Apply to all boards"), kind: "primary", run: () => {
-                  const v = Number(input.value);
-                  if (!Number.isInteger(v) || v < spec.lo || v > spec.hi) throw new Error(t("The threshold must be a whole number from {lo} to {hi}", { lo: spec.lo, hi: spec.hi }));
+                  const v = Number(input.value);     // an empty or half-typed field is not 0 (1.3, B4)
+                  if (input.value.trim() === "" || input.validity.badInput || !Number.isInteger(v) || v < spec.lo || v > spec.hi) throw new Error(t("The threshold must be a whole number from {lo} to {hi}", { lo: spec.lo, hi: spec.hi }));
                   return v;
                 } }],
       onOpen: (m) => { submit = m.querySelector(".btn-primary"); input.select(); },

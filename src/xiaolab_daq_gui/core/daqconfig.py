@@ -73,6 +73,9 @@ THRESHOLD_SPEC = Spec(0, 0xFFFF, "ADC",
 # boards in Nov 2026; checked with run 36: the self-trigger fired at baseline 8174 + 100, not at 8192 + 100). From
 # half the range up, baseline +- threshold lies outside 0-16383 for (nearly) every channel: it can never trigger.
 THRESHOLD_UNREACHABLE = (ADC_MAX + 1) // 2      # 8192
+# Below this a threshold lies within a few noise sigma (about 2-3 counts) of the baseline: the channel triggers on
+# noise, with a flood of data and dead time. A number field left empty on the page used to be sent as 0 (1.3, B4).
+THRESHOLD_LOW = 10
 # A board's record limit (card D5Q7): the board library writes 32500 into each board; a testDAQ that knows pulse_lim
 # writes a board's own value from its group instead. Pairs of samples (2000 gave records of 3990 samples); from 1200
 # up, as the analysis takes records of 1000 samples or more as long ones.
@@ -575,7 +578,7 @@ def check_config(cfg: DaqConfig, check_paths: bool = True, base: str | None = No
 
     if not cfg.boards:
         err("boards", "no board in board_config")
-    ids, ips, unreachable = {}, {}, []
+    ids, ips, unreachable, low = {}, {}, [], []
     for n, b in enumerate(cfg.boards, 1):
         where = f"board {n}"
         if not 1 <= b.brdID <= 999:
@@ -600,6 +603,8 @@ def check_config(cfg: DaqConfig, check_paths: bool = True, base: str | None = No
                 err(f"{where}.ch{c}_threshold", f"ch{c}_threshold {t} is outside [0, 65535]")
             elif t >= THRESHOLD_UNREACHABLE and b.channelenable >> c & 1:
                 unreachable.append((n, c, t))
+            elif t < THRESHOLD_LOW and b.channelenable >> c & 1:
+                low.append((n, c, t))
         if b.pulse_lim is not None and not PULSE_LIM_SPEC.lo <= b.pulse_lim <= PULSE_LIM_SPEC.hi:
             err(f"{where}.pulse_lim", f"pulse_lim = {b.pulse_lim} is outside [{PULSE_LIM_SPEC.lo}, {PULSE_LIM_SPEC.hi}] "
                 "(testDAQ stops)")
@@ -614,4 +619,11 @@ def check_config(cfg: DaqConfig, check_paths: bool = True, base: str | None = No
              f"({some}{more}): a threshold counts from the channel's baseline, near the middle of the ADC range "
              f"0–16383, so baseline ± that lies outside the range and the channel can never trigger. A threshold is "
              f"a distance in ADC counts (100 = about 11 mV), not an ADC level")
+    if low and g.trigmode in (0, 2):                # also one warning for all of them (1.3, B4)
+        n, c, t = low[0]
+        some = ", ".join(f"board {n} ch{c} = {t}" for n, c, t in low[:3])
+        more = f" and {len(low) - 3} more" if len(low) > 3 else ""
+        warn(f"board {n}.ch{c}_threshold",
+             f"{len(low)} threshold{'s' if len(low) > 1 else ''} below {THRESHOLD_LOW} ({some}{more}): the noise is "
+             f"about 2–3 counts (σ), so such a channel triggers on noise, with a flood of data and dead time")
     return out
