@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.47 (2026-12-31)
+
+- Analysis job list limited (2.2): analysis jobs wait at most 16 per user and 64 in all, as ROOT conversions do, so the job list stays short
+
 ## v1.0.46 (2026-12-31)
 
 - More than 16 boards refused at Open (2.6): Open… refuses a configuration with more than 16 boards, which before blocked every edit

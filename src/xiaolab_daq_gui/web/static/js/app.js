@@ -112,6 +112,10 @@ function applyMessage(msg) {
     case "job": {
       const i = s.jobs.findIndex((j) => j.id === msg.job.id);
       if (i >= 0) s.jobs[i] = msg.job; else s.jobs.unshift(msg.job);
+      // as on the server: the newest 30 and every job not ended (2.2, D4: a page kept every job it was told of)
+      for (let k = s.jobs.length - 1; k >= 0 && s.jobs.length > 30; k--) {
+        if (!["queued", "running", "cancelling"].includes(s.jobs[k].status)) s.jobs.splice(k, 1);
+      }
       return;
     }
     default:

@@ -16,6 +16,7 @@ import time
 from collections import deque
 
 from xiaolab_daq_gui.core.system import ping
+from xiaolab_daq_gui.web.converter import MAX_WAITING, MAX_WAITING_PER_USER
 
 OUTPUT_SUFFIXES = (".png", ".pdf", ".svg", ".txt", ".csv", ".json", ".log", ".root")
 TRIGGERS = re.compile(r"^(short|all|\d+(-\d+)?(,\d+(-\d+)?)*)$")
@@ -62,15 +63,21 @@ class ToolJobs:
             title = f"Waveforms of board {int(board)} channel {int(channel)} of {os.path.basename(root)}"
         else:
             raise ToolError(f"unknown tool {kind}")
+        # the same limits as the ROOT conversions, per user and in all (2.2, D4: a guest queued 2000 jobs in 4 s)
+        waiting = [self.jobs[i]["user"] for i in self.queue]
+        if len(waiting) >= MAX_WAITING:
+            raise ToolError(f"{len(waiting)} jobs are waiting already: try again when some are done")
+        if waiting.count(user or "guest") >= MAX_WAITING_PER_USER:
+            raise ToolError(f"you have {MAX_WAITING_PER_USER} jobs waiting already")
         job = {"id": next(self._ids), "kind": kind, "title": title, "user": user or "guest", "command": cmd,
                "out": out, "status": "queued", "exit_code": None, "created": time.time(), "started": None,
                "ended": None, "output": deque(maxlen=3000)}
         self.jobs[job["id"]] = job
-        while len(self.jobs) > 30:
-            oldest = next(iter(self.jobs))
-            if self.jobs[oldest]["status"] in ("queued", "running"):
-                break
-            del self.jobs[oldest]
+        # the newest 30 are kept, and every job not ended: the ended ones go, oldest first, also those after a job
+        # that runs (2.2, D4: jobs cancelled while another one ran stayed, and the list grew without end)
+        ended = [i for i, j in self.jobs.items() if j["status"] not in ("queued", "running", "cancelling")]
+        for i in ended[:max(0, len(self.jobs) - 30)]:
+            del self.jobs[i]
         self.queue.append(job["id"])
         self._wake.set()
         self.station.activity(user, "started a tool", title)      # the title as the detail: the action is translated (P16)
