@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.98 (2026-12-31)
+
+- Doubled names refused, unknown names noted (B16): a configuration file that sets a name twice is refused when opened (testDAQ refuses it too); names the page does not know are listed in a note when the file is opened (Save still leaves them out, as before)
+
 ## v1.0.97 (2026-12-31)
 
 - Typed Save-as names go in the folder shown (E16): a file name typed in Save as is put in the folder shown; the server refuses a path that does not start at / instead of writing into its own working folder

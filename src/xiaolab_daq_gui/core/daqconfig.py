@@ -124,6 +124,9 @@ class GlobalConfig:
 
 
 OPTIONAL_GLOBALS = {"multiThread"}     # testDAQ takes its default without a warning: no note when it is missing
+KNOWN_EXTRA_GLOBALS = {"runNumber"}    # written into a run's record by the server, ignored when it is read
+BOARD_KEYS = {"brdID", "IP", "channelenable", "pulsePolarity", "pulse_lim",
+              *(f"ch{c}_threshold" for c in range(CHANNELS))}
 
 
 @dataclass
@@ -206,7 +209,10 @@ class _Parser:
             kind, text, _ = self._peek()
             if (closing and text == closing) or (closing is None and kind == "end"):
                 return out
-            name = self._take("name")[1]
+            _, name, line = self._take("name")
+            if name in out:             # libconfig (testDAQ's reader) refuses the whole file; this took the last (B16)
+                raise ConfigError(f"line {line}: {name} is set a second time in its group: testDAQ cannot read a file "
+                                  "with a setting twice")
             if self._peek()[1] not in ("=", ":"):
                 self._take(text="=")
             self.i += 1
@@ -298,6 +304,9 @@ def _config_from_text(text: str) -> tuple[DaqConfig, list[str]]:
     if not isinstance(root.get("board_config"), list):
         raise ConfigError("no board_config list")
     gc, g = root["global_config"], GlobalConfig()
+    # settings this page does not know are not kept when the file is saved: said, not dropped without a word (B16)
+    unknown = [k for k in root if k not in ("global_config", "board_config")]
+    unknown += [f"global_config.{k}" for k in gc if k not in vars(g) and k not in KNOWN_EXTRA_GLOBALS]
     for key, default in vars(GlobalConfig()).items():
         if key in gc:
             setattr(g, key, _typed(gc[key], type(default), f"global_config.{key}"))
@@ -314,6 +323,10 @@ def _config_from_text(text: str) -> tuple[DaqConfig, list[str]]:
         b.thresholds = [_typed(bc.get(f"ch{c}_threshold", 100), int, f"{where}.ch{c}_threshold") for c in range(CHANNELS)]
         b.pulse_lim = pulse_lim_value(bc["pulse_lim"], f"{where}.pulse_lim") if "pulse_lim" in bc else None
         boards.append(b)
+        unknown += [f"{where}.{k}" for k in bc if k not in BOARD_KEYS]
+    if unknown:
+        notes.append(f"not settings this page knows, not kept when the file is saved: {', '.join(unknown[:10])}"
+                     + (f" and {len(unknown) - 10} more" if len(unknown) > 10 else ""))
     return DaqConfig(g, boards), notes
 
 
