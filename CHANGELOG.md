@@ -8,6 +8,9 @@ the new version.
 
 ## Unreleased
 
+- The live plot shows the newest triggers also when the server's reader is behind (JC-1230-2): for the waveforms (Average 1, and Pause), the server reads the newest 16 MiB of the data file testDAQ is writing (from the memory, where testDAQ has just written them; at most every 0.5 s and only when a page asks; about 22 ms of one CPU core a read at 57 MB/s, 30-40 ms in the noisy states) and shows each channel's newest record, or the reader's if that is newer (its trigger number then comes once the reader has it). Until now a noisy run, written faster than the reader reads (84-124 MB/s of 110-150 MB/s), showed records from up to minutes before, and a channel not read yet showed *waiting for data*. The counters, the combined view, the newest second (mean, FFT, histogram) and the files are read as before.
+- *Newest trigger shown: xx s ago* is counted from the soonest any trigger was found in the data file (the smallest read time minus trigger time of the run), not from when the server saw testDAQ open the file: that came after the file's first triggers, so the age was too small, often 0.0. It never falls below 0 and does not jump at a new file; the few ms from the board to the file are not in it (no clock tells them).
+
 ## v1.0.41 (2026-12-28)
 
 - Optional per-board record limit pulse_lim (card D5Q7)

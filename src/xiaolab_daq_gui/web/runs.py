@@ -48,7 +48,8 @@ from xiaolab_daq_gui.core.daqconfig import (CHANNELS, SHELL_UNSAFE, ConfigError,
                                              clean_note, load_config, new_run_folder, next_run_number, raw_folder,
                                              save_config)
 from xiaolab_daq_gui.core.livestats import LiveStats
-from xiaolab_daq_gui.core.rawstream import RawFollower, StreamError, read_samples, read_samples_many
+from xiaolab_daq_gui.core.rawstream import (RawFollower, StreamError, newest_in_tail, read_samples,
+                                            read_samples_many)
 from xiaolab_daq_gui.core.system import disk_free, running_programs
 from xiaolab_daq_gui.core.testdaq_output import OutputParser, is_error_line
 from xiaolab_daq_gui.web.files import (TTT_NS, channel_view, combined_view, reference_lines, sample_histogram, side_conf,
@@ -107,6 +108,9 @@ class Active:
     bytes_in_files: int = 0                             # of the bytes in them
     clock: tuple | None = None                          # (time, ttt) of the newest data file's first triggers: the
                                                         # trigger times on the clock, for the data's age (v1.0.39)
+    t0: float | None = None                             # the clock time of trigger time 0, at the latest: the
+    newest_ttt: int = 0                                 # smallest (time read - trigger time) of the newest records
+                                                        # read so far, and the newest trigger time (v1.0.42)
 
     def path(self, name: str) -> str:
         return os.path.join(self.run_dir, name)
@@ -126,6 +130,10 @@ def pid_runs(pid: int | None, marker: str = "") -> bool:
 
 RECENT_PER_CHANNEL = 512      # record headers kept per channel for the combined view
 LIVE_WINDOW_S = 1.0           # the live plot's means, FFT and histograms: the newest second of the board's data (v1.0.39)
+TAIL_BYTES = 16 << 20         # the live plot of the newest records: the newest bytes of the data file testDAQ writes,
+TAIL_EVERY_S = 0.5            # read when a page asks for it, at most this often (v1.0.42)
+CLOCK_SLACK_S = 60.0          # a trigger time that puts trigger time 0 earlier than this before the run's start is
+TTT_BACK_S = 10.0             # damaged; one this much before the newest: the boards began counting again
 HIST_RECORDS = 512            # records of a channel in such a histogram, at most (the newest)
 AGG_SAMPLES = 1 << 18         # samples of a channel in such a mean or spectrum, at most (long records: fewer records)
 HIST_SAMPLES = 1 << 20        # and in such a histogram
@@ -176,6 +184,30 @@ def data_age(clock: tuple | None, ttt: int | None, now: float) -> float | None:
         return None
     wall, ttt0 = clock
     return round(max(0.0, now - wall - (int(ttt) - int(ttt0)) * TTT_NS * 1e-9), 1)
+
+
+def note_clock(a: Active, read_at: float, ttt: int) -> None:
+    """Puts the trigger times on the clock by the records read (v1.0.42): a trigger that is in the file at read_at
+    came at read_at or before, so trigger time 0 came at read_at - ttt or before; the smallest of these is kept. An
+    age is then counted from when testDAQ had a trigger in the file at the soonest: it is never below 0, does not
+    jump at a new file, and needs no time of the log (before, the time the server read the line of the new file,
+    which came after its first triggers: too young, often 0.0). The few ms from the board to the file are not in it."""
+    est = read_at - int(ttt) * TTT_NS * 1e-9
+    if est < a.started - CLOCK_SLACK_S:
+        return                              # no trigger of this run is that late: a damaged record
+    if a.newest_ttt and int(ttt) < a.newest_ttt - TTT_BACK_S * 1e9 / TTT_NS:
+        a.t0 = None                         # the boards counted from 0 again: a new clock
+        a.newest_ttt = 0
+    a.newest_ttt = max(a.newest_ttt, int(ttt))
+    if a.t0 is None or est < a.t0:
+        a.t0 = est
+
+
+def run_clock(a: Active | None) -> tuple | None:
+    """The clock for data_age: (t0, 0) once records were read, before that the newest data file's (v1.0.39)."""
+    if a is None:
+        return None
+    return (a.t0, 0) if a.t0 is not None else a.clock
 
 
 def newest_within(entries: list, most: int, samples: int) -> list:
@@ -245,6 +277,8 @@ class RunManager:
         self.lines: deque = deque(maxlen=LOG_LINES)  # [number, text, error]
         self.line_no = 0
         self.live_seq = 0                           # goes up with every new waveform
+        self._tail: dict = {}                       # the newest records read from the end of the data file (v1.0.42)
+        self._tail_lock: asyncio.Lock | None = None
         self.stats_seq = 0
         self._sent_stats_seq = -1
         self._last_publish = 0.0
@@ -548,6 +582,7 @@ class RunManager:
             records = await asyncio.to_thread(self._poll_followers, a)
             if not records:
                 break
+            note_clock(a, time.time(), max(r.ttt for _, r in records[-1024:]))    # the newest of all boards' records
             got = True
             for k in range(0, len(records), CHUNK):
                 for path, rec in records[k:k + CHUNK]:
@@ -1004,6 +1039,35 @@ class RunManager:
                    matched=best[0] + 1 if best else 0)
         return out
 
+    async def refresh_tail(self) -> None:
+        """The newest record of each channel in the newest TAIL_BYTES of the data file testDAQ writes now, read at
+        most every TAIL_EVERY_S, when a page asks for the live plot (v1.0.42): the plot shows the newest triggers also
+        when the counters' reader is behind (a noisy run writes more than one thread reads). The bytes were just
+        written: they come from the memory (page cache), not the disk, and testDAQ does not wait for them (ext4 reads
+        take no lock of the file). In a thread, one read at a time; nothing when no page asks."""
+        a = self.active
+        if a is None or not a.followers or a.display_dir:
+            return                          # a run without the .dat file: its parts are deleted once read
+        if self._tail_lock is None:
+            self._tail_lock = asyncio.Lock()
+        async with self._tail_lock:
+            if self._tail.get("active") is a and time.monotonic() - self._tail["at"] < TAIL_EVERY_S:
+                return                      # read just now (for another page or board)
+            path = a.followers[-1].path
+            chids = {b.channel_id(c) for b in a.cfg.boards for c in b.enabled_channels()} or None
+            try:
+                recs, _ = await asyncio.to_thread(newest_in_tail, path, TAIL_BYTES, chids)
+            except (OSError, ValueError):
+                recs = {}                   # not there yet, or not readable: the counters' reader says why
+            read_at = time.time()
+            old = self._tail.get("records", {}) if self._tail.get("active") is a else {}
+            newer = any(c not in old or r.ttt > old[c].ttt for c, r in recs.items())
+            self._tail = {"active": a, "at": time.monotonic(), "records": {**old, **recs}}
+            if recs:
+                note_clock(a, read_at, max(r.ttt for r in recs.values()))
+            if newer:
+                self.live_seq += 1
+
     def live_waveforms(self, brd_id: int, x0: int, x1: int | None, bins: int, since: int | None,
                        span: tuple[int, int] | None = None, chans: list[int] | None = None,
                        full: bool = False) -> dict:
@@ -1011,15 +1075,19 @@ class RunManager:
             return {"same": True, "seq": self.live_seq}
         a = self.active
         latest, cfg = (a.latest, a.cfg) if a else (self.last_latest, self.last_cfg or self.station.cfg)
+        tail = self._tail.get("records", {}) if a is not None and self._tail.get("active") is a else {}
         board = cfg.board_by_id(brd_id)
-        channels, now = [], time.time()
+        channels, now, clock = [], time.time(), run_clock(a)
         for c in range(CHANNELS) if chans is None else chans:
             chid = 10000 + 10 * brd_id + c
             rec, trigger = latest.get(chid, (None, None))
+            newest = tail.get(chid)
+            if newest is not None and (rec is None or newest.ttt > rec.ttt):
+                rec, trigger = newest, None     # newer than the counters' reader: its trigger number is not known yet
             view = channel_view(rec, rec.samples if rec is not None else None,
                                 bool(board.channelenable >> c & 1) if board else True, chid, trigger,
                                 cfg.window_samples, x0, x1, bins, reference_lines(cfg, brd_id, c), span, full)
-            view["age_s"] = data_age(a.clock if a else None, rec.ttt if rec is not None else None, now)
+            view["age_s"] = data_age(clock, rec.ttt if rec is not None else None, now)
             channels.append(view)
         run_dir = a.run_dir if a else (self.last or {}).get("run_dir")
         ages = [ch["age_s"] for ch in channels if ch["age_s"] is not None]
@@ -1037,7 +1105,7 @@ class RunManager:
                 if (chid - 10000) // 10 == brd_id and entry[0] is not None]
         return {"recent": {c: list(recent.get(10000 + 10 * brd_id + c, ()))
                            for c in (range(CHANNELS) if chans is None else chans)},
-                "newest": max(mine, default=None), "cfg": cfg, "clock": a.clock if a else None,
+                "newest": max(mine, default=None), "cfg": cfg, "clock": run_clock(a),
                 "seq": self.live_seq, "running": a is not None,
                 "run_dir": a.run_dir if a else (self.last or {}).get("run_dir")}
 

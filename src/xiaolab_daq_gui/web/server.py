@@ -672,6 +672,7 @@ async def live_waveforms(request):
         text = await asyncio.to_thread(lambda: json.dumps(st.runs.live_aggregate(
             snap, args[0], args[6], agg, n, args[1], args[2], args[3], args[5], args[7])))
         return web.Response(text=text, content_type="application/json")
+    await st.runs.refresh_tail()    # the newest records, from the end of the data file (v1.0.42)
     if not args[-1]:
         return st.runs.live_waveforms(*args)
     # every sample of 8 channels: 1.5 MB of JSON, made in a thread, not in the server's event loop (L20)
