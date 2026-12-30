@@ -374,6 +374,67 @@ class UnfollowedRunTests(WebTestCase):
         self.assertIn("the run the server could not follow has ended", [e["action"] for e in self.station.activity_log])
 
 
+
+class RecordFolderGuardTests(WebTestCase):
+    """2.4, the senior's guard: the folder a restarted server empties and deletes for a run without the .dat file comes
+    from current_run.json. A record that names another folder (here a data folder) must not make the server delete
+    anything in it, neither while the run goes nor at its end: only a folder in the state folder's display_only is
+    taken."""
+
+    async def restart_with_record_naming(self, move_conf):
+        """A run without the .dat file; the server restarts with its record naming a data folder of three files as
+        the run's folder (and its testdaq.conf moved away: move_conf). Returns (run folder, data folder, its files)."""
+        g = self.station.cfg.global_config
+        g.daqruntime, g.writeRawFile = 6, 0
+        await self.login("oper1")
+        r = await self.client.post("/api/run/start", headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        run_dir = (await r.json())["run_dir"]
+
+        async def running():
+            return (await self.run_state()).get("phase") == "running"
+        await self.wait(running, 30, "the run start")
+        data = os.path.join(self.root, "data", "kept")
+        os.makedirs(data)
+        names = [f"run00042_file000{k}_20261230_12000{k}.dat" for k in range(3)]
+        for k, name in enumerate(names):
+            with open(os.path.join(data, name), "wb") as f:
+                f.write(b"data")
+            os.utime(os.path.join(data, name), (1000 + 10 * k, 1000 + 10 * k))
+        await self.client.close()
+        record = os.path.join(self.station.state_dir, "current_run.json")
+        with open(record, encoding="utf-8") as f:
+            info = json.load(f)
+        info["display_dir"] = data
+        with open(record, "w", encoding="utf-8") as f:
+            json.dump(info, f)
+        if move_conf:
+            os.rename(os.path.join(run_dir, "testdaq.conf"), os.path.join(run_dir, "testdaq.conf.away"))
+        self.client = await self.start_server()
+        await self.login("oper1")
+        return run_dir, data, names
+
+    async def test_unfollowed(self):
+        run_dir, data, names = await self.restart_with_record_naming(move_conf=True)
+        self.assertEqual(((await self.run_state()).get("unfollowed") or {}).get("run_dir"), run_dir)
+        await asyncio.sleep(2.5)                        # the server looks at it every second
+        self.assertEqual(sorted(os.listdir(data)), names)
+
+        async def ended():
+            return (await self.run_state()).get("unfollowed") is None
+        await self.wait(ended, 30, "the end of the run no server followed")
+        self.assertEqual(sorted(os.listdir(data)), names)
+
+    async def test_followed(self):
+        run_dir, data, names = await self.restart_with_record_naming(move_conf=False)
+        self.assertTrue((await self.run_state())["reattached"])
+
+        async def ended():
+            return not (await self.run_state())["active"]
+        await self.wait(ended, 30, "the end of the run")
+        self.assertEqual(sorted(os.listdir(data)), names)
+
+
 class UnfollowedPartsTests(unittest.TestCase):
     def test_older_parts_go(self):
         """2.4: while no server reads them, the parts an unfollowed testDAQ has finished are deleted (the live view

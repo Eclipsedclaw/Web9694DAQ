@@ -963,11 +963,21 @@ class RunManager:
                    note_edits=[e for e in info.get("note_edits") or [] if isinstance(e, dict)]
                    if isinstance(info.get("note_edits"), list) else [],
                    extra=info["extra"] if isinstance(info.get("extra"), dict) else {},
-                   display_dir=str(info.get("display_dir") or ""))
+                   display_dir=self._display_dir_of(info))
         if isinstance(info.get("stop_sent_at"), (int, float)):
             a.stop_sent_at, a.stopped_by = float(info["stop_sent_at"]), str(info.get("stopped_by") or "")
         self._begin(a)
         self.station.activity("server", "found a run going after a restart and follows it again", run_dir)
+
+    def _display_dir_of(self, info: dict) -> str:
+        """The folder current_run.json names for the parts of a run without the .dat file, only when it is one of the
+        server's own (its parent is the state folder's display_only): the server deletes the parts in it and then the
+        folder, so a record that names another folder (a data folder) must not make it delete anything (2.4)."""
+        path = info.get("display_dir")
+        if not isinstance(path, str) or not path:
+            return ""
+        own = os.path.realpath(os.path.join(self.station.state_dir, DISPLAY_FOLDER))
+        return path if os.path.dirname(os.path.realpath(path)) == own else ""
 
     def _not_followed(self, why: str) -> None:
         """The run of the server before cannot be followed: said in the activity and, while its testDAQ goes, on the
@@ -982,7 +992,7 @@ class RunManager:
         run_dir = info.get("run_dir") if isinstance(info, dict) else None
         if isinstance(run_dir, str) and run_dir:
             wrapper = info.get("wrapper_pid")
-            self.unfollowed = {"run_dir": run_dir, "display_dir": str(info.get("display_dir") or ""),
+            self.unfollowed = {"run_dir": run_dir, "display_dir": self._display_dir_of(info),
                                "wrapper_pid": wrapper if isinstance(wrapper, int) else 0, "why": why,
                                "pid": self._read_int(os.path.join(run_dir, "testdaq.pid"))}
         self.station.activity("server", "could not follow the run of the server before",
