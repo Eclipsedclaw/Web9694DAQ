@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.101 (2026-12-31)
+
+- Full-resolution waveforms no longer stall (D9): opening a file waveform at full resolution no longer pauses the page server; its answer is prepared in a worker thread
+
 ## v1.0.100 (2026-12-31)
 
 - Two board-list changes at once are not merged (B7): when two people change the board list at the same time, the second Save is refused with a clear message and shows the other person's boards, instead of a wrong merge

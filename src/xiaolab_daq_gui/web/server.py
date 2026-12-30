@@ -664,10 +664,14 @@ async def files_info(request):
 async def files_waveforms(request):
     st: Station = request.app["station"]
     q = request.query
-    return await asyncio.to_thread(st.files.waveforms, q.get("path", ""), st.cfg, int_query(request, "board", 1, 0, 999),
-                                   int_query(request, "trigger", 0, 0), int_query(request, "x0", 0, 0),
-                                   int_query(request, "x1", None, 0), int_query(request, "bins", 800, 16, 4000),
-                                   span_query(request), channels_query(request), int_query(request, "full", 0, 0, 1) == 1)
+    args = (q.get("path", ""), st.cfg, int_query(request, "board", 1, 0, 999), int_query(request, "trigger", 0, 0),
+            int_query(request, "x0", 0, 0), int_query(request, "x1", None, 0), int_query(request, "bins", 800, 16, 4000),
+            span_query(request), channels_query(request), int_query(request, "full", 0, 0, 1) == 1)
+    if not args[-1]:
+        return await asyncio.to_thread(st.files.waveforms, *args)
+    # every sample: its JSON is made in the same thread, not in the server's event loop (D9, like L20 for live)
+    text = await asyncio.to_thread(lambda: json.dumps(st.files.waveforms(*args)))
+    return web.Response(text=text, content_type="application/json")
 
 
 @api("viewer")
