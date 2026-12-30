@@ -398,40 +398,49 @@ class RunManager:
         while os.path.exists(run_dir):
             run_dir, n = f"{base}_{n}", n + 1
         os.makedirs(run_dir)
-        display_dir, run_number = "", None
-        if not cfg.global_config.writeRawFile:  # shown only: the parts go to a folder of the server's, deleted once read
-            display_dir = os.path.join(st.state_dir, DISPLAY_FOLDER, os.path.basename(run_dir))
-            os.makedirs(display_dir, mode=0o700, exist_ok=True)
-            cfg.global_config.rawdataFileDir, cfg.global_config.writeRawFile = display_dir, 1
-        elif sim:                   # fake data stay in the run folder, never in a real raw data folder
-            cfg.global_config.rawdataFileDir, cfg.global_config.writeRawFile = os.path.join(run_dir, "raw"), 1
-            os.makedirs(cfg.global_config.rawdataFileDir)
-        else:                       # testDAQ runs in the run folder: it gets the folder as the page shows it (C9)
-            cfg.global_config.rawdataFileDir = raw_folder(cfg.global_config.rawdataFileDir, st.cfg_base())
-            if s.run_folders:       # a folder of its own: <raw data folder>/runNNNNN/dat, testDAQ told the number
-                run_number, cfg.global_config.rawdataFileDir = new_run_folder(cfg.global_config.rawdataFileDir)
-        conf = os.path.join(run_dir, "testdaq.conf")
-        header = [f"run folder {run_dir}", f"started by {user} at {time.strftime('%Y-%m-%d %H:%M:%S')}"]
-        if display_dir:
-            header.append(f"without the .dat file: testDAQ writes it to {display_dir} for the live view, which deletes it")
-        save_config(cfg, conf, note=note_text, origin=f"XIAOLAB DAQ v{__version__}", header=header,
-                    run_number=run_number)
-        if sim:
-            daq = [sys.executable, "-m", "xiaolab_daq_gui.testing.fake_testdaq", "-c", conf]
-            daq += shlex.split(options)
-        else:
-            daq = [s.testdaq, "-c", conf]
-            if shutil.which("stdbuf"):          # line by line into the log, so the page sees every line at once
-                daq = ["stdbuf", "-oL", "-eL"] + daq
-        cmd = [sys.executable, "-m", "xiaolab_daq_gui.web.wrapper", "--pid-file", os.path.join(run_dir, "testdaq.pid"),
-               "--exit-file", os.path.join(run_dir, "testdaq.exit"), "--"] + daq
-        env = dict(os.environ, PYTHONPATH=str(PROJECT / "src"), PYTHONUNBUFFERED="1", OMP_NUM_THREADS="1",
-                   OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
-        with open(os.path.join(run_dir, "testdaq.log"), "w", encoding="utf-8") as log:
-            log.write("$ " + " ".join(shlex.quote(c) for c in daq) + "\n")
-            log.flush()
-            proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=run_dir,
-                                    env=env, start_new_session=True)
+        made, proc = [], None       # the folders this start makes: gone again if it fails before testDAQ runs (C16)
+        try:
+            display_dir, run_number = "", None
+            if not cfg.global_config.writeRawFile:  # shown only: the parts go to a folder of the server's, deleted once read
+                display_dir = os.path.join(st.state_dir, DISPLAY_FOLDER, os.path.basename(run_dir))
+                os.makedirs(display_dir, mode=0o700, exist_ok=True)
+                made.append(display_dir)
+                cfg.global_config.rawdataFileDir, cfg.global_config.writeRawFile = display_dir, 1
+            elif sim:                   # fake data stay in the run folder, never in a real raw data folder
+                cfg.global_config.rawdataFileDir, cfg.global_config.writeRawFile = os.path.join(run_dir, "raw"), 1
+                os.makedirs(cfg.global_config.rawdataFileDir)
+                made.append(cfg.global_config.rawdataFileDir)
+            else:                       # testDAQ runs in the run folder: it gets the folder as the page shows it (C9)
+                cfg.global_config.rawdataFileDir = raw_folder(cfg.global_config.rawdataFileDir, st.cfg_base())
+                if s.run_folders:       # a folder of its own: <raw data folder>/runNNNNN/dat, testDAQ told the number
+                    run_number, cfg.global_config.rawdataFileDir = new_run_folder(cfg.global_config.rawdataFileDir)
+                    made += [os.path.dirname(cfg.global_config.rawdataFileDir), cfg.global_config.rawdataFileDir]
+            conf = os.path.join(run_dir, "testdaq.conf")
+            header = [f"run folder {run_dir}", f"started by {user} at {time.strftime('%Y-%m-%d %H:%M:%S')}"]
+            if display_dir:
+                header.append(f"without the .dat file: testDAQ writes it to {display_dir} for the live view, which deletes it")
+            save_config(cfg, conf, note=note_text, origin=f"XIAOLAB DAQ v{__version__}", header=header,
+                        run_number=run_number)
+            if sim:
+                daq = [sys.executable, "-m", "xiaolab_daq_gui.testing.fake_testdaq", "-c", conf]
+                daq += shlex.split(options)
+            else:
+                daq = [s.testdaq, "-c", conf]
+                if shutil.which("stdbuf"):          # line by line into the log, so the page sees every line at once
+                    daq = ["stdbuf", "-oL", "-eL"] + daq
+            cmd = [sys.executable, "-m", "xiaolab_daq_gui.web.wrapper", "--pid-file", os.path.join(run_dir, "testdaq.pid"),
+                   "--exit-file", os.path.join(run_dir, "testdaq.exit"), "--"] + daq
+            env = dict(os.environ, PYTHONPATH=str(PROJECT / "src"), PYTHONUNBUFFERED="1", OMP_NUM_THREADS="1",
+                       OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
+            with open(os.path.join(run_dir, "testdaq.log"), "w", encoding="utf-8") as log:
+                log.write("$ " + " ".join(shlex.quote(c) for c in daq) + "\n")
+                log.flush()
+                proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=run_dir,
+                                        env=env, start_new_session=True)
+        except BaseException:
+            if proc is None:                # testDAQ runs (an error at closing the log): nothing of it is removed
+                self._unmake(run_dir, made)
+            raise
         self._begin(Active(run_dir, cfg, daq, time.time(), user, sim, proc.pid, OutputParser(cfg),
                            LiveStats(cfg), proc=proc, note=note_text, note_at_start=note_text, note_suffix=note_suffix,
                            extra=dict(extra or {}),
@@ -440,6 +449,18 @@ class RunManager:
         st.activity(user, "started a run", run_dir + (f" ({note_suffix})" if note_suffix else "")
                     + (" (shown live, nothing kept)" if display_dir else ""))
         return run_dir
+
+    @staticmethod
+    def _unmake(run_dir: str, made: list) -> None:
+        """A start that failed before testDAQ ran (a full disk, a program that cannot start): the run folder, the files
+        the start wrote in it and the folders it made go again, so that no empty run folder stays behind and the next
+        run gets the same run number (C16: it took the next one). Only empty folders are removed."""
+        for name in ("testdaq.conf", "testdaq.log"):
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(run_dir, name))
+        for path in made[::-1] + [run_dir]:
+            with contextlib.suppress(OSError):
+                os.rmdir(path)
 
     def _begin(self, a: Active) -> None:
         self.active = a
