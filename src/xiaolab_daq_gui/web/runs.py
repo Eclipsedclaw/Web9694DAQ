@@ -1119,18 +1119,26 @@ class RunManager:
                        x1: int | None, bins: int, span: tuple[int, int] | None = None, full: bool = False) -> dict:
         """The live plot of the newest second (v1.0.39; before, the page took one record of each channel a second,
         so a mean of 64 spanned a minute and a histogram every second since Restart): of each channel the records of
-        the last LIVE_WINDOW_S of the board's data (up to its newest trigger), newest first; kind "mean": the mean of
+        the last LIVE_WINDOW_S of the board's data (up to its newest trigger), newest first; a channel without one there
+        (a slow TOF channel; its plot was empty) its own newest second instead, its records held within LIVE_WINDOW_S
+        before its newest one (D7Q8: agg "own", and "behind_s" how much older its newest is than the board's newest;
+        the page marks the plot with the age); kind "mean": the mean of
         the newest n of the newest one's length, "fft": the mean power spectrum of the newest n, "hist": the
         histogram of the sample values of at most HIST_RECORDS (fewer when long: AGG_SAMPLES, HIST_SAMPLES). full: every sample of the mean (the copy kept at
         Pause). In a thread: the samples are read from the files."""
         cfg, newest, now = snap["cfg"], snap["newest"], time.time()
         board = cfg.board_by_id(brd_id)
-        lo = None if newest is None else newest - int(LIVE_WINDOW_S * 1e9 / TTT_NS)
+        window = int(LIVE_WINDOW_S * 1e9 / TTT_NS)
+        lo = None if newest is None else newest - window
         channels = []
         for c in range(CHANNELS) if chans is None else chans:
             chid = 10000 + 10 * brd_id + c
             enabled = bool(board.channelenable >> c & 1) if board is not None else True
-            ring = [e for e in reversed(snap["recent"].get(c, ())) if lo is not None and e[1].ttt >= lo and e[1].nsamps]
+            held = [e for e in reversed(snap["recent"].get(c, ())) if e[1].nsamps]     # newest first
+            ring = [e for e in held if lo is not None and e[1].ttt >= lo]
+            own = bool(held) and not ring
+            if own:                         # none in the board's newest second: the channel's own (D7Q8)
+                ring = [e for e in held if e[1].ttt >= held[0][1].ttt - window]
             if kind == "hist":
                 picked = newest_within(ring, HIST_RECORDS, HIST_SAMPLES)
             elif ring:                      # a mean: one record length; a spectrum: one length of the FFT (dsp.js)
@@ -1140,7 +1148,7 @@ class RunManager:
                 picked = []
             got = [(e[1], s) for e, s in zip(picked, read_samples_many(picked)) if s is not None]
             agg = {"kind": kind, "count": len(got), "of": HIST_RECORDS if kind == "hist" else n,
-                   "window_s": LIVE_WINDOW_S}
+                   "window_s": LIVE_WINDOW_S, "own": own}
             if not got:
                 channels.append({"chid": chid, "ch": c, "enabled": enabled, "present": False, "trigger": None,
                                  "agg": agg, "age_s": None, **reference_lines(cfg, brd_id, c)})
@@ -1158,6 +1166,8 @@ class RunManager:
                                     reference_lines(cfg, brd_id, c))
                 view.pop("data", None)      # the page draws the spectrum or the histogram, not the waveform
                 view[kind] = (spectrum_db if kind == "fft" else sample_histogram)([s for _, s in got])
+            if own and newest is not None:  # the mark without a clock (no run going, Pause): older than the board's
+                agg["behind_s"] = round((newest - rec.ttt) * TTT_NS * 1e-9, 1)
             view.update(agg=agg, age_s=data_age(snap["clock"], rec.ttt, now))
             channels.append(view)
         ages = [ch["age_s"] for ch in channels if ch["age_s"] is not None]
