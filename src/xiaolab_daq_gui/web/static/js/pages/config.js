@@ -95,6 +95,12 @@ export function configPage(root, app) {
     h("button.btn.btn-sm", { type: "button", disabled: !can, onclick: saveAs }, t("Save as…")),
     h("button.btn.btn-sm", { type: "button", disabled: !can, onclick: reload }, icon("reset"), t("Reload from file")),
     h("span.spacer"), h("span.hint", t("Changes are kept on the server for the next run; Save writes them into the file."))));
+  // a run sequence going takes this note for each of its later runs, but not these settings (the user's choice in card
+  // D7Q6: the note on this page, as before; finding 1.14): said here, under Open… and above the note, while one goes
+  const seqNotice = h("div.notice.warn", icon("alert"), t("A run sequence is going: each of its later runs takes the note shown here as it starts, with the settings the sequence started with. Opening another configuration (Open…) or editing this note changes the note of those runs too."));
+  const showSeq = () => seqNotice.classList.toggle("hidden", !(app.state.sequence && app.state.sequence.state === "running"));
+  showSeq();
+  page.appendChild(seqNotice);
 
   const form = h("div.stack", { style: "padding-right:4px" });
   const top = h("div", { style: "overflow:auto;flex:1 1 auto;min-height:0" }, form);
@@ -633,6 +639,7 @@ export function configPage(root, app) {
   build();
   return {
     update(type, msg) {
+      if (type === "sequence") showSeq();
       if (type !== "config" && type !== "settings") return;
       if (type === "config" && !noteTimer && !noteWanted && !noteUnsent && document.activeElement !== noteInput) noteInput.value = msg.config.note || "";
       if (type === "config" && msg.config.version !== version) {

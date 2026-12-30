@@ -10,7 +10,7 @@ import signal
 import sys
 import time
 
-from tests.test_web import CHANGE, WebTestCase, load_config, read_note
+from tests.test_web import CHANGE, STATIC, WebTestCase, load_config, read_note
 from xiaolab_daq_gui.web import runs as runs_module
 from xiaolab_daq_gui.web import sequence as sequence_module
 
@@ -397,3 +397,31 @@ class OverdueTests(SeqTestCase):
         self.assertEqual(run["errors"][0], reason)
         self.assertIn(reason, self.activities("run overdue"))
 
+
+class SequenceNoteNoticeTests(SeqTestCase):
+    """1.14 (C7; the user's choice in card D7Q6: the note on the Configuration page, as now): each later run of a
+    sequence takes the Configuration page's note as it starts, with the sequence's own settings; while a sequence
+    goes, that page says so near Open… and the note."""
+
+    TEXT = ("A run sequence is going: each of its later runs takes the note shown here as it starts, with the settings "
+            "the sequence started with. Opening another configuration (Open…) or editing this note changes the note "
+            "of those runs too.")
+
+    async def test_said_and_so(self):
+        with open(os.path.join(STATIC, "js", "pages", "config.js"), encoding="utf-8") as f:
+            js = f.read()
+        self.assertIn(f't("{self.TEXT}")', js)
+        self.assertIn('app.state.sequence && app.state.sequence.state === "running"', js)
+        with open(os.path.join(STATIC, "i18n", "zh.json"), encoding="utf-8") as f:
+            self.assertIn(self.TEXT, json.load(f))
+        await self.login("oper1")                               # what it says: the note edited during run 1 ...
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 2, "duration_s": 3})
+        self.assertEqual(status, 200, body)
+        first = body["sequence"]["runs"][0]["run_dir"]
+        await self.wait_running("the first run")
+        version = (await (await self.client.get("/api/config")).json())["version"]
+        r = await self.client.put("/api/note", json={"note": "another note", "base": version}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        seq = await self.wait_seq("finished", 60)
+        self.assertTrue(read_note(os.path.join(seq["runs"][1]["run_dir"], "testdaq.conf")).startswith("another note"))
+        self.assertFalse(read_note(os.path.join(first, "testdaq.conf")).startswith("another note"))   # ... is run 2's
