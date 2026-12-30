@@ -30,6 +30,8 @@ const BASELINE_N = 20;          // a waveform's baseline: the mean of its first 
 const LIVE_PLOT_MS = 1000;      // live, the plots show the newest second once a second, whatever the refresh setting
                                 // (no eye follows faster): its newest record, or the means, FFT, histograms of its records
 const AGE_WARN_S = 5;           // live: data shown older than this lag behind the run (testDAQ writes within ~1 s)
+const SETUP_LONG_S = 60;        // a run's start: testDAQ sets up the boards in about 20 s; after this long the empty
+                                // plots say that it takes longer than usual (D7Q8)
 
 function loadJSON(key, fallback) {
   try { return { ...fallback, ...(JSON.parse(store(key) || "null") || {}) }; } catch (e) { return { ...fallback }; }
@@ -194,7 +196,8 @@ export function wavePanel(app, { onBoard } = {}) {
     const row = h("tr", cells);
     measureRows.appendChild(row);
     cards.push({ card, title, meta, warn, read, plot, empty, expand, row, cells, plotEl, xyEl, xy: null,
-                 ring: new Ring(avgN), hist: new SampleHistogram(), accKey: null, taken: new Set(), nEvents: 0 });
+                 ring: new Ring(avgN), hist: new SampleHistogram(), accKey: null, taken: new Set(), nEvents: 0,
+                 waiting: "" });    // a live plot without a record: its text of before (showWaiting)
   }
   let lastBins = 0;
   const ro = new ResizeObserver(() => layout());
@@ -312,6 +315,7 @@ export function wavePanel(app, { onBoard } = {}) {
     clear(x.meta);
     clear(x.warn);
     x.empty.classList.add("hidden");
+    x.waiting = "";
     x.cells.forEach((cell, i) => setText(cell, i ? "—" : ""));
   }
 
@@ -832,6 +836,7 @@ export function wavePanel(app, { onBoard } = {}) {
       else if (!ch.present) emptyText = isFile ? t("no waveform for this trigger (missing)")
                                         : ch.agg ? t("no record of this channel in the newest second") : t("waiting for data");
       else if (ch.error) emptyText = t("cannot read a waveform: {err}", { err: ch.error });
+      x.waiting = !isFile && ch.enabled && !ch.present && !ch.notKept ? emptyText : "";
       x.empty.classList.toggle("hidden", !emptyText);
       setText(x.empty, emptyText);
       const has = ch.trigger !== null && ch.trigger !== undefined;
@@ -844,6 +849,7 @@ export function wavePanel(app, { onBoard } = {}) {
       showMeasure(x, ch, m === undefined ? ch.measure : m);
     }
     if (plotMode === "hist") showControls();             // the number of records in the histograms
+    showWaiting();
     if (!isFile && !paused) shownAge = view.running && typeof view.data_age_s === "number" ? { s: view.data_age_s + rtt / 2000, at: performance.now() } : null;
     showAge();
   }
@@ -858,6 +864,21 @@ export function wavePanel(app, { onBoard } = {}) {
     setText(ageLine, late ? t("Newest trigger shown: {s} s ago, so the plots lag behind the run", { s: fmtNum(s, 1) })
                           : t("Newest trigger shown: {s} s ago", { s: fmtNum(s, 1) }));
     ageLine.classList.toggle("warn-text", late);
+  }
+
+  // the live plots without a record at a run's start: until testDAQ has opened the run's first data file (or part,
+  // without the .dat file) it sets up the boards, 17–19 s at every run start. The plots say so, and how long ago the
+  // run started (the server's clock, anew every second); without a run going, or once the file is there, the text of
+  // before (D7Q8)
+  function showWaiting() {
+    const r = app.state.run;
+    let text = "";
+    if (source === "live" && r && r.active && r.has_data_file === false) {
+      const s = Math.max(0, Math.floor(r.now - r.started + Date.now() / 1000 - (r._at || Date.now() / 1000)));
+      text = s > SETUP_LONG_S ? t("Run started {s} s ago, testDAQ sets up the boards (about 20 s). This takes longer than usual: the run's log on the Run page (testDAQ output) may say why", { s: fmtInt(s) })
+                              : t("Run started {s} s ago, testDAQ sets up the boards (about 20 s)", { s: fmtInt(s) });
+    }
+    for (const x of cards) if (x.waiting) setText(x.empty, text || x.waiting);
   }
 
   // one row of the measurement table: the numbers of the range on this channel (m: of the trace shown, the server's,
@@ -882,7 +903,7 @@ export function wavePanel(app, { onBoard } = {}) {
   enlarge(null);
   setView(viewMode);
   const timer = setInterval(() => { if (source === "live" && !paused) { if (viewMode === "combined") combo.load(false); else load(false); }
-                                    showAge(); }, LIVE_PLOT_MS);
+                                    showAge(); showWaiting(); }, LIVE_PLOT_MS);
   // the first data once the panel is on the page (the number of points follows the width of the plots)
   requestAnimationFrame(() => { layout(); if (source === "file") { if (file) openFile(file); } else load(true); });
 
@@ -893,7 +914,7 @@ export function wavePanel(app, { onBoard } = {}) {
     board: () => Number(boardSel.value),
     update(type) {
       if (type === "config") { fillBoards(); showCards(); showControls(); }
-      if (type === "run") { fillBoards(true); showControls(); }
+      if (type === "run") { fillBoards(true); showControls(); showWaiting(); }
       combo.update(type);
     },
     restyle() { cards.forEach((c) => { c.plot.restyle(); c.plot.setRange(range); c.plot.setShow(lines); c.plot.setMouse(mouse); c.plot.setSpan(span); if (c.xy) c.xy.restyle(); }); load(true); combo.restyle(); },
