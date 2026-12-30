@@ -359,5 +359,33 @@ class KillCheckTests(unittest.TestCase):
             other.wait()
 
 
+# ---- C16 ----
+class FailedStartTests(unittest.TestCase):
+    """C16: a start that failed before testDAQ ran (a full disk, a program that cannot be started) left its run folder
+    and an empty runNNNNN/dat behind, and the next run took the next number."""
+
+    def test_nothing_left(self):
+        root = folder("c16")
+        raw = os.path.join(root, "raw")
+        os.makedirs(raw)
+        st = station(root, use_simulator=False, testdaq=shutil.which("true"))
+        st.cfg.global_config.writeRawFile, st.cfg.global_config.rawdataFileDir = 1, raw
+        rm = runs_module.RunManager(st)
+        full = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        with mock.patch.object(runs_module, "running_programs", lambda names=("testDAQ",): []):
+            for patch in (mock.patch.object(runs_module, "save_config", side_effect=full),
+                          mock.patch.object(runs_module.subprocess, "Popen", side_effect=full)):
+                with patch, self.assertRaises(OSError):
+                    rm.start("oper1")
+                self.assertEqual((os.listdir(raw), os.listdir(os.path.join(root, "runs"))), ([], []))
+                self.assertIsNone(rm.active)
+            with mock.patch.object(runs_module.subprocess, "Popen", side_effect=full):
+                st.cfg.global_config.writeRawFile = 0             # shown live only: its folder in the state folder
+                with self.assertRaises(OSError):
+                    rm.start("oper1", display_only_ok=True)
+        self.assertEqual(os.listdir(st.state_dir / runs_module.DISPLAY_FOLDER), [])
+        self.assertEqual(os.listdir(os.path.join(root, "runs")), [])
+
+
 if __name__ == "__main__":
     unittest.main()

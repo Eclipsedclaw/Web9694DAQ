@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.112 (2026-12-31)
+
+- A failed start leaves no run folder (C16): a run that fails to start leaves no empty run folder and does not use up a run number
+
 ## v1.0.111 (2026-12-31)
 
 - Kill checks the process it ends (C15): Kill can no longer end another program that got the old process number of the run's wrapper
