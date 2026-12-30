@@ -27,7 +27,7 @@ from xiaolab_daq_gui.core.rootfile import RootFormatError
 from xiaolab_daq_gui.web.accounts import NAME, SESSION_MAX_S, AccountError, rank
 from xiaolab_daq_gui.web.converter import ConvertError
 from xiaolab_daq_gui.web.files import EXPORT_MAX_EVENTS, FileAccessError, browse
-from xiaolab_daq_gui.web.runs import RunError
+from xiaolab_daq_gui.web.runs import NoteChanged, RunError
 from xiaolab_daq_gui.web.station import Station
 from xiaolab_daq_gui.web.tools import ToolError, user_folder
 
@@ -431,11 +431,19 @@ async def run_start(request):
 
 @api("operator")
 async def run_note_edit(request):
-    """The note of the run going, edited on the Run page (D1Q11); the next runs' note stays as it is."""
+    """The note of the run going, edited on the Run page (D1Q11); the next runs' note stays as it is. run_dir and base:
+    the run the edit is for and the note it started from (the page sends both, 1.10); a run or a note that changed
+    meanwhile is a 409 saying which ("changed": "run" or "note"), and nothing is saved."""
     data = await body(request)
     if not isinstance(data.get("note"), str):
         raise ValueError("note must be text")
-    return {"note": request.app["station"].runs.edit_note(request["user"], data["note"])}
+    run_dir, base = data.get("run_dir"), data.get("base")
+    if not (run_dir is None or isinstance(run_dir, str)) or not (base is None or isinstance(base, str)):
+        raise ValueError("run_dir and base must be text")
+    try:
+        return {"note": request.app["station"].runs.edit_note(request["user"], data["note"], run_dir, base)}
+    except NoteChanged as err:
+        return web.json_response({"error": str(err), "changed": err.what}, status=409)
 
 
 @api("operator")

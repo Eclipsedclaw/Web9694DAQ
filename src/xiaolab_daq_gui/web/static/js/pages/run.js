@@ -388,19 +388,29 @@ export function runPage(root, app) {
   }
 
   // the note of the run going: that run only (its NAME.conf files follow, run.json keeps every edit); the next runs
-  // keep the Configuration page's note (D1Q11)
-  async function editRunNote() {
+  // keep the Configuration page's note (D1Q11). The edit names its run and the note it started from (1.10, C2: one saved
+  // after the next run of a sequence began went into that run, and two operators overwrote each other); typed: the
+  // text of an edit refused because someone else changed the note meanwhile, shown again with theirs
+  async function editRunNote(typed = null) {
     const r = app.state.run;
     if (!r || !r.active) return;
+    const start = r.note_editable ?? r.note ?? "";
     const box = h("textarea.input.note-input", { rows: "4", maxlength: "4000", "aria-label": t("Note of this run") });
-    box.value = r.note_editable ?? r.note ?? "";
-    const lines = [h("div.field", h("label", t("The note of the run going: its NAME.conf files take the new note, and run.json keeps the note at the start and every edit. The next runs keep the note of the Configuration page.")), box),
-      r.note !== box.value ? h("p.hint", { style: "margin:0" }, t("The sequence's line stays after it.")) : null];
+    box.value = typed ?? start;
+    const lines = [typed !== null ? h("div.notice.warn", icon("alert"), t("Someone else changed the note of this run meanwhile: it is now “{note}”. Your text is below; Save puts it in place of theirs.",
+                                                                          { note: start.replace(/\s*\n\s*/g, " · ") || "—" })) : null,
+      h("div.field", h("label", t("The note of the run going: its NAME.conf files take the new note, and run.json keeps the note at the start and every edit. The next runs keep the note of the Configuration page.")), box),
+      r.note !== start ? h("p.hint", { style: "margin:0" }, t("The sequence's line stays after it.")) : null];
     if (!(await confirmDialog(t("Edit the note of this run"), lines, t("Save")))) return;
     try {
-      await put("/api/run/note", { note: box.value });
+      await put("/api/run/note", { note: box.value, run_dir: r.run_dir, base: start });
       toast(t("Note of this run saved"), "ok");
-    } catch (err) { fail(err); }
+    } catch (err) {
+      const changed = err.status === 409 && err.data ? err.data.changed : null;
+      if (changed === "note") editRunNote(box.value);
+      else if (changed === "run") toast(t("Not saved: the run whose note you edited has ended (a run started since keeps its own note)"), "error");
+      else fail(err);
+    }
   }
 
   async function stopRun() {
