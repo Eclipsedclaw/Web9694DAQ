@@ -174,5 +174,43 @@ class ReadBackFailedTests(unittest.TestCase):
         self.assertEqual(s.errors, ["read-back check FAILED in 3 tries, run not started"])
 
 
+# ---- A6 ----
+class SelfTriggerCountTests(unittest.TestCase):
+    """A6: in self-trigger mode a card's triggers are the distinct trigger times of its channels; a time was known
+    again only among the newest 4, so records of two channels at the same tick that came further apart (one channel's
+    block, then the other's) counted one trigger twice."""
+
+    def test_same_tick_far_apart(self):
+        cfg = default_config()
+        cfg.global_config.trigmode = 0
+        stats = LiveStats(cfg)
+        for chid in (10080, 10081):                     # board 8: ten records of channel 0, then channel 1's
+            for k in range(10):
+                self.assertIsNone(stats.add(Record(chid, 1000 * k, 0, cfg.window_samples, 0xB1, 0)))
+        self.assertEqual((stats.boards[8].triggers, stats.totals()["missing"]), (10, 0))
+        stats.add(Record(10082, 10_000, 0, cfg.window_samples, 0xB1, 0))
+        self.assertEqual(stats.boards[8].triggers, 11)
+
+
+# ---- A8 + B9 ----
+class RecordLimitWindowTests(unittest.TestCase):
+    """A8, B9: a board's record limit (pulse_lim) was not compared with the window: one that ends every record before
+    the window's end makes every record of that board "short", and the Check was silent."""
+
+    def test_limit_below_the_window(self):
+        cfg = default_config()
+        g = cfg.global_config
+        g.pulse_pre, g.pulse_post = 100, 1100           # a window of 2402 samples
+        cfg.boards[7].pulse_lim = 1200                  # records end after 2390 samples (lab runs from 473 on)
+        warned = [p for p in check_config(cfg, check_paths=False) if p.where == "board 8.pulse_lim"]
+        self.assertEqual([p.level for p in warned], ["warning"])
+        self.assertIn("2390 samples", warned[0].message)
+        self.assertIn("2402", warned[0].message)
+        cfg.boards[7].pulse_lim = 2000                  # 3990 samples: the window fits
+        self.assertEqual([p for p in check_config(cfg, check_paths=False) if p.where.endswith(".pulse_lim")], [])
+        g.pulse_pre, g.pulse_post, cfg.boards[7].pulse_lim = 20, 50, 1200      # the lab's settings
+        self.assertEqual([p for p in check_config(cfg, check_paths=False) if p.where.endswith(".pulse_lim")], [])
+
+
 if __name__ == "__main__":
     unittest.main()

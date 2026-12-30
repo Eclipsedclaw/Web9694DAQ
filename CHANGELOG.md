@@ -8,6 +8,11 @@ the new version.
 
 ## Unreleased
 
+## v1.0.106 (2026-12-31)
+
+- Trigger counts, record-limit check (A6, A8, B9): in self-trigger mode a card's trigger count no longer counts one trigger twice when its channels' records arrive far apart
+- The Check warns when a board's record limit (pulse_lim) ends every record before the end of the waveform window (A8, B9)
+
 ## v1.0.105 (2026-12-31)
 
 - A card that fails read-back shows error (A5): a card that fails testDAQ's read-back check shows "error" with the reason, not "configured"
