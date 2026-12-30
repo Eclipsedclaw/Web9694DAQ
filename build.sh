@@ -350,7 +350,8 @@ UNIT
 fi
 if [ "$swapped" = 0 ]; then swap; fi           # no restart (--no-service, --unit-dir): swapped now
 finished=1
-rm -rf "$old"
+trap '' INT TERM HUP PIPE                       # a Ctrl-C here would leave a half-deleted FOLDER.previous,
+rm -rf "$old"                                   # which the next build.sh refuses to touch
 
 echo
 echo "Open the page:  on your computer  ssh -L $port:localhost:$port $(hostname -s 2>/dev/null || echo THIS_SERVER)   then  http://localhost:$port"

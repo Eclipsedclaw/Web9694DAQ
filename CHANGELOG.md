@@ -8,6 +8,11 @@ the new version.
 
 ## Unreleased
 
+## v1.0.82 (2026-12-31)
+
+- build.sh's last step cannot be cut off (review): a Ctrl-C, a kill or a dropped ssh session while build.sh deletes the earlier build at its very end no longer leaves a half-deleted FOLDER.previous that the next build.sh would refuse
+- The Combined view is unchanged (D7Q8): it shows several boards from the same moment, so a slow channel with no record in that moment is empty there; this is how the view works, not a fault (the Channels view shows the channel's own newest second)
+
 ## v1.0.81 (2026-12-31)
 
 - Stop and note edits on a full state disk (2.5): when current_run.json cannot be written, Stop and a note edit no longer answer with an error; the stop or the edit is done, and the run's problems say what a restarted server would lose; the same for the two records the overdue watch writes (when the boards began to run, and why the server stopped the run)
