@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.76 (2026-12-31)
+
+- build.sh's put-back cannot be cut off (review): a second Ctrl-C, a kill or a dropped ssh session while build.sh puts the earlier build back no longer stops that half way (before, it could leave no build in place and no server running)
+
 ## v1.0.75 (2026-12-31)
 
 - A new server waits at most 4 s for the lock (review): a new page server waits at most 4 s for its state folder (was 10 s), so that build.sh, which looks for 6 s whether the new server stays up, sees a refused server and puts the old build back

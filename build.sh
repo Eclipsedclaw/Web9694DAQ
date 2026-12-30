@@ -202,6 +202,7 @@ swap() {        # the new build into FOLDER, the earlier one to FOLDER.previous
     swapped=1
 }
 cleanup() {
+    trap '' INT TERM HUP PIPE                   # from here no Ctrl-C, kill or dropped ssh session cuts it half way
     [ "$finished" = 1 ] && return
     set +e                                      # put back all that can be
     local msg="nothing was installed"
