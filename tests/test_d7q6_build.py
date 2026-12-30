@@ -283,6 +283,15 @@ class BuildDocsTests(unittest.TestCase):
             self.assertIn("sequence", text)
             self.assertIn("--force", text)
 
+    def test_1_8_older_version_recipe(self):
+        """1.8: INSTALL's recipe for building an older version ended with git checkout main (main is an old version,
+        so the next routine build installed it); it ends with git checkout - (back to where you were), also when the
+        build fails or is refused."""
+        text = read(os.path.join(ROOT, "INSTALL.md"))
+        self.assertFalse("git checkout main" in text, "INSTALL.md still says git checkout main")
+        recipe = text.split("To build an older version: `", 1)[1].split("`", 1)[0]
+        self.assertEqual(recipe, "git checkout vX.Y.Z && { ./setup.sh && sudo ./build.sh ...; git checkout -; }")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -62,7 +62,7 @@ git log --oneline --decorate                   # every version
 git diff v1.0.0 v1.0.1 --stat                  # the files one version changed
 ```
 
-A step takes the notes under "Unreleased" in CHANGELOG.md (and each `-m NOTE`), puts them under the new version, writes the number into `src/xiaolab_daq_gui/__init__.py`, and commits every change in this folder. To build an older version: `git checkout vX.Y.Z && ./setup.sh && sudo ./build.sh ... && git checkout main` (the desktop versions, v0.0.5 and earlier, have their own README and build).
+A step takes the notes under "Unreleased" in CHANGELOG.md (and each `-m NOTE`), puts them under the new version, writes the number into `src/xiaolab_daq_gui/__init__.py`, and commits every change in this folder. To build an older version: `git checkout vX.Y.Z && { ./setup.sh && sudo ./build.sh ...; git checkout -; }` (only between two sequences: the build.sh of an older version may not check). Its last step, `git checkout -`, brings this folder back to where you were, also when the build fails or is refused, so that the next routine `sudo ./build.sh` builds what you had before, not the older version (nor `main`, which may hold an older version). The desktop versions, v0.0.5 and earlier, have their own README and build.
 
 ## Safety
 
