@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.81 (2026-12-31)
+
+- Stop and note edits on a full state disk (2.5): when current_run.json cannot be written, Stop and a note edit no longer answer with an error; the stop or the edit is done, and the run's problems say what a restarted server would lose; the same for the two records the overdue watch writes (when the boards began to run, and why the server stopped the run)
+
 ## v1.0.80 (2026-12-31)
 
 - Restart deletes only its own folders (2.4 guard): for a run shown live only, a restarted server empties and deletes the folder named in current_run.json only when it is one of its own (in the state folder's display_only); a record naming any other folder, such as a data folder, makes it delete nothing there

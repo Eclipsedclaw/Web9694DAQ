@@ -331,6 +331,55 @@ class CurrentRecordTests(WebTestCase):
         self.assertEqual(summary["phase"], "finished")
         self.assertIn(problem, summary["errors"])
 
+    def full_record_disk(self):
+        """write_atomic as on a full state disk, for current_run.json only."""
+        real = runs_module.write_atomic
+
+        def full_disk(path, *args, **kwargs):
+            if os.path.basename(str(path)) == "current_run.json":
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(path))
+            return real(path, *args, **kwargs)
+        return mock.patch.object(runs_module, "write_atomic", full_disk)
+
+    async def run_going(self, runtime):
+        self.station.cfg.global_config.daqruntime = runtime
+        await self.login("oper1")
+        r = await self.client.post("/api/run/start", headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+
+        async def running():
+            return (await self.run_state()).get("phase") == "running"
+        await self.wait(running, 30, "the run start")
+        return (await r.json())["run_dir"]
+
+    async def ended_record(self, run_dir):
+        async def ended():
+            return not (await self.run_state())["active"]
+        await self.wait(ended, 30, "the end of the run")
+        with open(os.path.join(run_dir, "run.json")) as f:
+            return json.load(f)
+
+    async def test_stop_with_record_not_written(self):
+        """The senior's point: Stop never answers with an error for a stop that worked; the record of the stop not
+        written is a problem of the run (a restarted server would offer Stop again)."""
+        run_dir = await self.run_going(60)
+        with self.full_record_disk():
+            r = await self.client.post("/api/run/stop", headers=CHANGE)
+            self.assertEqual(r.status, 200, await r.text())
+        summary = await self.ended_record(run_dir)
+        self.assertEqual((summary["phase"], summary["stop_requested"]), ("finished", True))
+        self.assertIn(f"could not write {self.station.state_dir / 'current_run.json'} (No space left on device): a "
+                      "server restarted during this run would not know that Stop was sent", summary["errors"])
+
+    async def test_note_edit_with_record_not_written(self):
+        run_dir = await self.run_going(3)
+        with self.full_record_disk():
+            r = await self.client.put("/api/run/note", json={"note": "edited"}, headers=CHANGE)
+            self.assertEqual(r.status, 200, await r.text())
+        summary = await self.ended_record(run_dir)
+        self.assertEqual((summary["phase"], summary["note"]), ("finished", "edited"))
+        self.assertIn(f"could not write {self.station.state_dir / 'current_run.json'} (No space left on device): a "
+                      "server restarted during this run would not have this note", summary["errors"])
 
 
 class UnfollowedRunTests(WebTestCase):
