@@ -1569,6 +1569,7 @@ class RecordLimitWebTests(WebTestCase):
         self.assertEqual(summary["phase"], "finished")
         for path in [os.path.join(run_dir, "testdaq.conf")] + [d[:-4] + ".conf" for d in summary["data_files"]]:
             self.assertEqual(self.lines(path)[:2], ({brd: 1}, 0), path)
+            self.assertEqual(load_config(path)[0].board_by_id(brd).pulse_lim, 2000, path)     # its value too (F19)
             checked += 1
         with open(summary["data_files"][0][:-4] + ".conf", encoding="utf-8") as f:
             self.assertRegex(f.read(), r"(?m)^# ended .*: finished")                   # written by the new server
