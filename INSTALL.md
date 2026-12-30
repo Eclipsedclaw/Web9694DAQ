@@ -7,7 +7,7 @@ Back to the [README](README.md).
 1. Once, as your normal user (no sudo), set up this folder: it downloads the exact packages of `requirements.lock` from the official PyPI server into `wheels/` and makes the Python environment `SJTU_XIAOLAB/` with `/usr/bin/python3`, the Python that build.sh uses for the service, whatever `python3` your PATH finds first (for another one, give both the same: `PYTHON=/path/to/python3 ./setup.sh`, `sudo env PYTHON=/path/to/python3 ./build.sh`). An environment made earlier with another Python is kept, and setup.sh says so.
 
    ```bash
-   cd $YOUR_INSTALL_DIR/XIAOLAB_DAQ_GUI
+   cd $YOUR_INSTALL_DIR/Web9694DAQ        # the folder of this repository
    ./setup.sh
    ```
 
@@ -59,10 +59,12 @@ The version is vMAJOR.MINOR.PATCH (on the page, top left; in `xiaolab-daq-web --
 ./version.sh major -m "Second release"         # e.g. v1.3.2 -> v2.0.0
 ./version.sh commit -m "..."                   # after you changed the number in __init__.py by hand
 git log --oneline --decorate                   # every version
-git diff v1.0.0 v1.0.1 --stat                  # the files one version changed
+git diff v1.0.40 v1.0.41 --stat                # the files one version changed
 ```
 
-A step takes the notes under "Unreleased" in CHANGELOG.md (and each `-m NOTE`), puts them under the new version, writes the number into `src/xiaolab_daq_gui/__init__.py`, and commits the changes of the files git already tracks (and whatever is staged, such as a merge in progress). New files are never committed by a step: `./version.sh` and each step list them, and `git add FILE` puts one into the next step, so that a local configuration, data or a key cannot reach the repository unseen (`.gitignore` also keeps data, logs, top-level `.conf` files and editor files out). To build an older version: `git checkout vX.Y.Z && { ./setup.sh && sudo ./build.sh ...; git checkout -; }` (only between two sequences: the build.sh of an older version may not check). Its last step, `git checkout -`, brings this folder back to where you were, also when the build fails or is refused, so that the next routine `sudo ./build.sh` builds what you had before, not the older version (nor `main`, which may hold an older version). The desktop versions, v0.0.5 and earlier, have their own README and build.
+The tags exist only in the repository where the versions are made; a copy cloned from GitHub has no tags, and its history starts with v1.0.30 (the first public version, one commit). There, find a version's commit with `git log --all --oneline --grep '^v1.0.41:'` and use the commit's id where the commands here say `vX.Y.Z`.
+
+A step takes the notes under "Unreleased" in CHANGELOG.md (and each `-m NOTE`), puts them under the new version, writes the number into `src/xiaolab_daq_gui/__init__.py`, and commits the changes of the files git already tracks (and whatever is staged, such as a merge in progress). New files are never committed by a step: `./version.sh` and each step list them, and `git add FILE` puts one into the next step, so that a local configuration, data or a key cannot reach the repository unseen (`.gitignore` also keeps data, logs, top-level `.conf` files and editor files out). To build an older version: `git checkout vX.Y.Z && { ./setup.sh && sudo ./build.sh ...; git checkout -; }` (only between two sequences: the build.sh of an older version may not check). Its last step, `git checkout -`, brings this folder back to where you were, also when the build fails or is refused, so that the next routine `sudo ./build.sh` builds what you had before, not the older version (nor `main`, which may hold an older version). The desktop versions, v0.0.5 and earlier, are not in this repository.
 
 ## Safety
 
