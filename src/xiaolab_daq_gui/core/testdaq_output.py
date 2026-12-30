@@ -39,6 +39,9 @@ PATTERNS = {
     "stop_before_trigger": re.compile(r"^stop requested before the first trigger"),
     "trigger_mode": re.compile(r"^trgmode (?P<mode>\d+)"),
     "data_file": re.compile(r"^data file (?P<path>.+?)\s*$"),
+    # testDAQ ends the run (exit code 1) after these; they come while it runs, where error-like lines are not kept (A3)
+    "file_error": re.compile(r"^error: cannot open data file "),
+    "wrong_event_size": re.compile(r"^wrong eventSize"),
     "fpga_version": re.compile(r"^FPGA ver=0x(?P<ver>[0-9a-fA-F]+)"),
     "progress": re.compile(rf"^t (?P<t>\d+) s\s+bandwidth (?P<bw>{_NUM}) MB/s\s+nEvtTot (?P<n>\d+)"),
     "stop_requested": re.compile(r"^stop requested at t (?P<t>\d+) s"),
@@ -192,6 +195,8 @@ class OutputParser:
                 s.t = int(m["t"])
         elif name == "data_file":
             s.data_files.append(m["path"])
+        elif name in ("file_error", "wrong_event_size"):    # the reason of the run's exit code 1 (A3)
+            s.errors.append(text)
         elif name == "fpga_version":
             s.fpga_version = "0x" + m["ver"]
         elif name == "progress":

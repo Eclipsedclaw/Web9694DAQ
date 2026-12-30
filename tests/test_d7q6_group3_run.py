@@ -125,5 +125,22 @@ class DamagedReadTests(unittest.TestCase):
                          ("bad record header 0x00000000 at byte 192", 6))
 
 
+# ---- A3 ----
+class FatalLinesTests(unittest.TestCase):
+    """A3: testDAQ's errors that end a run ("cannot open data file", "wrong eventSize") were kept only while the boards
+    were set up; a run that ended so showed only "testDAQ ended with exit code 1"."""
+
+    def test_reason_kept(self):
+        full = "error: cannot open data file /raw/run00473/dat/run00473_file0001_20261230_120022.dat: No space left on device"
+        s = parse(HEAD + RUN + ["closing file ", "data file /raw/run00473/dat/run00473_file0001_20261230_120022.dat",
+                                full] + END, 1)
+        self.assertEqual((s.phase, s.errors), ("failed", [full]))         # the warning is no error
+        wrong = "wrong eventSize !1048000 1048576 (board index 1)"
+        s = parse(HEAD + RUN + [wrong] + END, 1)
+        self.assertEqual(s.errors, [wrong])
+        s = parse(HEAD + RUN + END, 1)                                    # no reason printed: the exit code
+        self.assertEqual(s.errors, ["testDAQ ended with exit code 1"])
+
+
 if __name__ == "__main__":
     unittest.main()
