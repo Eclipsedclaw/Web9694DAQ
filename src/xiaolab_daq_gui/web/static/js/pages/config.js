@@ -34,6 +34,8 @@ function same(a, b) {                       // deep equality of JSON values, wha
 
 const plain = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
 
+export const BOARDS_CLASH = T("Someone else added, removed or moved boards while you did too: your edit could not be applied. The configuration shown is theirs now: make your change again.");
+
 export function mergeInto(target, base, mine) {    // the fields of `mine` that differ from `base`, onto `target`
   for (const k of Object.keys(mine)) {
     const a = mine[k], b = base ? base[k] : undefined;
@@ -52,7 +54,8 @@ export function mergeInto(target, base, mine) {    // the fields of `mine` that 
 
 // boards by place when this page kept them in place (the same brdIDs in the same order); when boards were added,
 // removed or moved here (or a brdID changed): this page's list, with every board it did not change as the server
-// has it now (found by brdID)
+// has it now (found by brdID); null when the server's list changed that way too: the two cannot be put together, and
+// this page's list would drop the other's added, removed or moved boards (B7)
 export function mergeBoards(target, base, mine) {
   if (mine.length === base.length && mine.every((mb, i) => mb.brdID === base[i].brdID)) {
     mine.forEach((mb, i) => {
@@ -63,6 +66,7 @@ export function mergeBoards(target, base, mine) {
     });
     return target;
   }
+  if (target.map((x) => x.brdID).join(",") !== base.map((x) => x.brdID).join(",")) return null;
   return mine.map((mb) => {
     const bb = base.find((x) => x.brdID === mb.brdID), tb = target.find((x) => x.brdID === mb.brdID);
     return bb && tb && same(mb, bb) ? tb : clone(mb);
@@ -190,8 +194,11 @@ export function configPage(root, app) {
       P = await put("/api/config", { config: sent, base: version }, { keepalive: leaving });
     } catch (err) {
       if (conflict(err) && !second) {
-        rebase(err.data.current);
-        return putConfig(true);
+        if (rebase(err.data.current)) return putConfig(true);
+        adopt(err.data.current);                // both changed the list of boards: theirs is shown, said so (B7)
+        setUnsent(null);
+        toast(t(BOARDS_CLASH), "error");
+        throw err;
       }
       if (conflict(err)) {
         adopt(err.data.current);
@@ -213,7 +220,7 @@ export function configPage(root, app) {
       c = await put("/api/note", { note: noteInput.value, base: version }, { keepalive: leaving });
     } catch (err) {
       if (conflict(err) && !second) {          // the configuration changed meanwhile: onto it, and the note again
-        rebase(err.data.current);
+        if (!rebase(err.data.current)) { adopt(err.data.current); toast(t(BOARDS_CLASH), "error"); }   // (B7)
         if (!same(model, base)) wanted = true;
         return putNote(true);
       }
@@ -260,17 +267,21 @@ export function configPage(root, app) {
     if (!same(P.config, sent)) adopt(P); else { showProblems(); showHeader(); }     // the server put it its way
   }
 
-  // someone else changed the configuration since `base`: this page's changes since then onto the server's copy now
+  // someone else changed the configuration since `base`: this page's changes since then onto the server's copy now;
+  // false (nothing changed here) when both changed the list of boards (B7)
   function rebase(current) {
     const theirs = newest(current);
     const merged = clone(theirs.config);
+    const boards = mergeBoards(merged.boards, base.boards, model.boards);
+    if (boards === null) return false;
     mergeInto(merged.global, base.global, model.global);
-    merged.boards = mergeBoards(merged.boards, base.boards, model.boards);
+    merged.boards = boards;
     model = merged;
     base = clone(theirs.config);
     version = theirs.version;
     stale = false;
     redraw();
+    return true;
   }
 
   // the edits and the note still waiting go now (Save, a reload, the page closing); rejects when the server did not
