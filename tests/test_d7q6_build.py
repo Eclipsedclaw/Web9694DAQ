@@ -1,7 +1,8 @@
 """build.sh in a test folder (card D7Q6, the check of 2026-12-30: 1.1, 1.2, 1.8, and the sentences about building
 during a run). build.sh runs as a normal user with XIAOLAB_BUILD_TEST=DIR: every place of the computer it uses is
-then inside DIR, and DIR/systemctl, a stand-in, answers instead of systemd: its restart runs the service's ExecStart
-once, and the stand-in package prints its version and where its Python environment is. The source folder is a
+then inside DIR, and DIR/systemctl, a stand-in, answers instead of systemd: its start runs the service's ExecStart
+once, and the stand-in package prints its version and where its Python environment is; its stop notes which version
+the install folder holds at that moment. The source folder is a
 stand-in too: a copy of build.sh and run_web.sh with a small package; its Python makes the environment without pip,
 and the pip put there installs nothing (it notes which version the install folder holds at that moment).
 
@@ -19,30 +20,42 @@ TMP = os.environ.get("XIAOLAB_DAQ_TEST_TMP", os.path.join(ROOT, ".test_tmp"))
 ME = pwd.getpwuid(os.getuid())          # the service account in the tests: build.sh refuses root
 
 SYSTEMCTL = r'''#!/usr/bin/python3 -I
-"""Stand-in for systemctl in the build.sh tests: notes every call in systemctl.log. restart runs the unit's
-ExecStart once (the stand-in package prints its version and its environment); is-active: that run printed a
-version that is not in the file fails_to_start."""
+"""Stand-in for systemctl in the build.sh tests: notes every call in systemctl.log. start (and restart) runs the
+unit's ExecStart once (the stand-in package prints its version and its environment); stop notes the version in the
+install folder at that moment; is-active: the last start printed a version that is not in the file fails_to_start."""
 import os, re, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
-with open(os.path.join(here, "systemctl.log"), "a") as f:
-    f.write(" ".join(sys.argv[1:]) + "\n")
-if sys.argv[1] == "restart":
-    with open(os.path.join(here, "etc", "systemd", "system", sys.argv[2])) as f:
-        cmd = re.search(r"^ExecStart=(.*)$", f.read(), re.M).group(1).split()
-    out = subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout.strip()
+
+
+def note(line):
     with open(os.path.join(here, "systemctl.log"), "a") as f:
-        f.write("started: " + out + "\n")
+        f.write(line + "\n")
+
+
+def read(path, default=""):
+    try:
+        with open(os.path.join(here, path)) as f:
+            return f.read()
+    except FileNotFoundError:
+        return default
+
+
+note(" ".join(sys.argv[1:]))
+if sys.argv[1] in ("start", "restart", "stop"):
+    unit = read(os.path.join("etc", "systemd", "system", sys.argv[2]))
+    cmd = re.search(r"^ExecStart=(.*)$", unit, re.M).group(1).split()
+if sys.argv[1] in ("start", "restart"):
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout.strip()
+    note("started: " + out)
     with open(os.path.join(here, "running"), "w") as f:
         f.write(out)
+elif sys.argv[1] == "stop":
+    info = read(os.path.join(os.path.dirname(cmd[0]), "BUILD_INFO"), "\nversion: nothing").splitlines()
+    note("stopped: " + info[1].split()[1] + " in place")
+    open(os.path.join(here, "running"), "w").close()
 elif sys.argv[1] == "is-active":
-    try:
-        with open(os.path.join(here, "running")) as f:
-            version = (f.read().split() or [""])[0]
-        with open(os.path.join(here, "fails_to_start")) as f:
-            broken = f.read().split()
-    except FileNotFoundError:
-        broken = []
-    sys.exit(0 if version and version not in broken else 3)
+    version = (read("running").split() or [""])[0]
+    sys.exit(0 if version and version not in read("fails_to_start").split() else 3)
 '''
 
 PYTHON = r'''#!/bin/sh
@@ -147,13 +160,18 @@ class BuildScriptTests(unittest.TestCase):
         except OSError:
             return None
 
-    def started(self):
-        """what each restart started: 'vVERSION PREFIX-OF-ITS-ENVIRONMENT'"""
+    def states(self):
+        """what the stand-in systemctl noted: 'started: vVERSION PREFIX-OF-ITS-ENVIRONMENT', 'stopped: vVERSION in
+        place' (the version in the install folder when the service stopped)"""
         try:
             lines = read(os.path.join(self.sys, "systemctl.log")).splitlines()
         except FileNotFoundError:
             return []
-        return [line[len("started: "):] for line in lines if line.startswith("started: ")]
+        return [line for line in lines if line.startswith(("started: ", "stopped: "))]
+
+    def started(self):
+        """what each start started: 'vVERSION PREFIX-OF-ITS-ENVIRONMENT'"""
+        return [line[len("started: "):] for line in self.states() if line.startswith("started: ")]
 
     def opt(self):
         return sorted(os.listdir(os.path.join(self.sys, "opt")))
@@ -226,15 +244,16 @@ class BuildScriptTests(unittest.TestCase):
         return read(os.path.join(self.sys, "pip.log")).splitlines()[-1]
 
     def test_1_2_new_build_beside_the_running_one(self):
-        """1.2: an update is built in FOLDER.new while the running build stays in FOLDER; the two change places just
-        before the restart, and the earlier build goes once the new server runs. The new environment works from
-        FOLDER, and its scripts name FOLDER, not FOLDER.new."""
+        """1.2: an update is built in FOLDER.new while the running build stays in FOLDER; the two change places while
+        the service is stopped for the restart (the earlier server stops with its own build in place), and the
+        earlier build goes once the new server runs. The new environment works from FOLDER, and its scripts name
+        FOLDER, not FOLDER.new."""
         self.build("--service-user", ME.pw_name)
         self.version("1.0.1")
         self.build()
         self.assertEqual(self.pip_saw(), "v1.0.0")              # during the update the running build was there
         self.assertEqual(self.installed(), "v1.0.1")
-        self.assertEqual(self.started()[-1], f"v1.0.1 {self.dest}/SJTU_XIAOLAB")
+        self.assertEqual(self.states()[-2:], ["stopped: v1.0.0 in place", f"started: v1.0.1 {self.dest}/SJTU_XIAOLAB"])
         activate = read(os.path.join(self.dest, "SJTU_XIAOLAB", "bin", "activate"))
         self.assertIn(f"{self.dest}/SJTU_XIAOLAB", activate)
         self.assertNotIn(".new", activate)
@@ -253,9 +272,11 @@ class BuildScriptTests(unittest.TestCase):
         write(os.path.join(self.sys, "fails_to_start"), "v1.0.1\n")
         p = self.build("--port", "8799", ok=False)              # a new port: its service file goes back as well
         self.assertIn("the new server did not start", p.stderr)
-        self.assertIn(f"the earlier build is back in {self.dest}, and its server runs again", p.stderr)
+        self.assertIn(f"the earlier build is back in {self.dest}, and the server runs again", p.stderr)
         self.assertEqual(self.installed(), "v1.0.0")
         self.assertEqual(self.started(), [f"v{v} {self.dest}/SJTU_XIAOLAB" for v in ("1.0.0", "1.0.1", "1.0.0")])
+        self.assertEqual(self.states()[2:], ["stopped: v1.0.0 in place", f"started: v1.0.1 {self.dest}/SJTU_XIAOLAB",
+                                             "stopped: v1.0.1 in place", f"started: v1.0.0 {self.dest}/SJTU_XIAOLAB"])
         self.assertEqual(read(self.unit), unit)
         self.assertEqual(self.opt(), ["XIAOLAB_DAQ_WEB"])
         os.remove(os.path.join(self.sys, "fails_to_start"))

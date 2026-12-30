@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.56 (2026-12-31)
+
+- Builds swap while the service is stopped (1.2): the two builds swap places only while the service is stopped, so no server ever runs from a half-swapped folder
+
 ## v1.0.55 (2026-12-31)
 
 - Install documents corrected (1.1, 1.8): build.sh's help, README and INSTALL no longer say that building during any run is safe (a single run goes on; a run sequence makes build.sh refuse, unless --force); INSTALL's recipe for an older version ends with git checkout - (back to where you were), also when the build fails or is refused
