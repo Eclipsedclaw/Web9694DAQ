@@ -29,7 +29,8 @@ import time
 
 from xiaolab_daq_gui import __version__
 from xiaolab_daq_gui.core.daqconfig import (GLOBAL_SPECS, ConfigError, DaqConfig, check_config, config_from_text,
-                                            config_to_text)
+                                            config_to_text, raw_folder)
+from xiaolab_daq_gui.core.system import disk_free
 from xiaolab_daq_gui.web.runs import NO_DATA, NotConfirmed, RunError, TestdaqBusy
 from xiaolab_daq_gui.web.settings import write_atomic
 
@@ -38,6 +39,12 @@ BUSY_RETRY_S = 5.0          # a run that finds testDAQ still running is tried ag
 BUSY_WAIT_S = 120.0         # ... for this long, then the sequence stops
 START_TRIES = 4             # a run that cannot start for a file-system error is tried again this often ...
 START_RETRY_S = 30.0        # ... this long apart (2 minutes in all, as for a busy testDAQ), then the sequence stops
+# room a run of a sequence needs in its raw data folder before it starts (1.6): testDAQ does not check its writes, and
+# a run on a full disk loses the rest of its data. SPACE_KEEP is always left (the other programs on that disk, the
+# conversions; a few minutes of a fast run), and the next run is taken to write what the one before it wrote, plus
+# 20 % (the runs of a sequence are alike; a higher rate, a scan's lower threshold)
+SPACE_KEEP = 10e9
+SPACE_GROWTH = 1.2
 MAX_STEPS = 1000
 MAX_VALUES = 200
 GLOBAL_TARGETS = ("pulse_pre", "pulse_post", "trig_pre", "trig_post")
@@ -61,6 +68,13 @@ def passing(err: Exception) -> bool:
     for a moment), or a raw data folder that is missing or not writable now (seen by the configuration check; the
     sequence's configurations passed it at its start, so the folder changed since)."""
     return isinstance(err, OSError) or (isinstance(err, RunError) and "global.rawdataFileDir: " in str(err))
+
+
+def _size(path) -> int:
+    try:
+        return os.path.getsize(path)
+    except (OSError, TypeError):
+        return 0
 
 
 def _values(raw) -> list[int]:
@@ -231,6 +245,10 @@ class SequenceManager:
     def _start_step(self) -> None:
         s = self.seq
         k, n = s["index"], len(s["labels"])
+        short = self._short_of_room(k)
+        if short:                           # not started: the sequence stops, saying why (1.6)
+            self._end(short)
+            return
         suffix = f"sequence {s['id']}: run {k + 1} of {n} · {s['labels'][k]}"
         info = {"id": s["id"], "run": k + 1, "of": n, "step": s["labels"][k]}
         try:
@@ -267,6 +285,22 @@ class SequenceManager:
         self._save()
         self.publish()
 
+    def _short_of_room(self, k: int) -> str | None:
+        """Why run k may not start: its raw data folder has less free space than SPACE_KEEP plus SPACE_GROWTH times
+        what the run before wrote (1.6). Not asked for the simulator (its data stay in the run folder), a run without
+        the .dat file, or a folder whose free space is not known (its start says what is wrong)."""
+        s = self.seq
+        g = self._cfgs[k].global_config
+        if s.get("simulator") or not g.writeRawFile:
+            return None
+        folder = raw_folder(g.rawdataFileDir, self.station.cfg_base())     # as RunManager.start takes it
+        free = disk_free(folder)
+        before = s["runs"][-1].get("bytes") if s["runs"] else None
+        need = SPACE_KEEP + SPACE_GROWTH * (before if isinstance(before, (int, float)) else 0)
+        if free is None or free >= need:
+            return None
+        return f"stopped: run {k + 1} not started: {free / 1e9:.1f} GB free in {folder}, {need / 1e9:.1f} GB needed"
+
     def run_ended(self, run_dir: str, phase: str) -> None:
         """RunManager calls this when a run ends; only the sequence's own run counts."""
         s = self.seq
@@ -274,6 +308,9 @@ class SequenceManager:
                 or s["runs"][-1]["phase"] != "running":
             return
         s["runs"][-1]["phase"] = phase
+        last = self.station.runs.last or {}
+        if last.get("run_dir") == run_dir:  # what it wrote: the room the next run needs (1.6)
+            s["runs"][-1]["bytes"] = sum(_size(f.get("path")) for f in last.get("data_files") or [])
         if phase != "finished" and s["spec"].get("stop_on_failure", True):
             self._end(f"stopped: run {s['index'] + 1} failed")
             return
