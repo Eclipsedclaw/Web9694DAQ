@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.102 (2026-12-31)
+
+- Damaged data no longer hides good waveforms (A2): a damaged data file no longer makes the live view lose the good waveforms read just before the damage
+
 ## v1.0.101 (2026-12-31)
 
 - Full-resolution waveforms no longer stall (D9): opening a file waveform at full resolution no longer pauses the page server; its answer is prepared in a worker thread
