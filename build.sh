@@ -33,17 +33,28 @@
 set -euo pipefail
 umask 022                                       # every user can read and run the build
 src="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+test_root="${XIAOLAB_BUILD_TEST:-}"             # empty: this computer (the tests only: see below)
 name=XIAOLAB_DAQ_WEB
-bin_dir=/usr/local/bin
+bin_dir="$test_root/usr/local/bin"
 make_link=1
 command=xiaolab-daq-web
-service=1 service_user="" port="" admin="" unit_dir=/etc/systemd/system workspace=""
+service=1 service_user="" port="" admin="" unit_dir="$test_root/etc/systemd/system" workspace=""
 unit_name=xiaolab-daq-web.service
 python="${PYTHON:-/usr/bin/python3}"
 marker="XIAOLAB DAQ GUI build"                  # first line of BUILD_INFO: only such folders are replaced
+systemctl=systemctl
 
 fail() { echo "build.sh: $*" >&2; exit 1; }
 is_build() { [ -f "$1/BUILD_INFO" ] && [ "$(head -n 1 "$1/BUILD_INFO")" = "$marker" ]; }
+# The tests (tests/test_d7q6_build.py) run build.sh as a normal user with XIAOLAB_BUILD_TEST=DIR: every place of the
+# computer it uses is then inside DIR (DIR/opt, DIR/usr/local/bin, DIR/etc/systemd/system, DIR/run/systemd/system,
+# the service account's home folder), and DIR/systemctl, a stand-in, answers instead of systemd
+if [ -n "$test_root" ]; then
+    [ "$(id -u)" != 0 ] || fail "XIAOLAB_BUILD_TEST is for the tests, never as root"
+    [ "$test_root" != / ] && [ "$(realpath -e "$test_root" 2>/dev/null)" = "$test_root" ] && [ -x "$test_root/systemctl" ] \
+        || fail "XIAOLAB_BUILD_TEST: $test_root is not the full path of a test folder with a stand-in systemctl"
+    systemctl="$test_root/systemctl"
+fi
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -63,13 +74,18 @@ done
 case "$name" in
     /*) dest="$(realpath -m "$name")" ;;
     */*|.|..|"") fail "FOLDER is a plain name (built in /opt/NAME) or an absolute path, not '$name'" ;;
-    *) dest="$(realpath -m "/opt/$name")" ;;
+    *) dest="$(realpath -m "$test_root/opt/$name")" ;;
 esac
 old="$dest.previous"
 link="$bin_dir/$command"
 unit="$unit_dir/$unit_name"
 systemd=0                                       # really install and restart the service (root, the real place)
-[ "$service" = 1 ] && [ "$unit_dir" = /etc/systemd/system ] && systemd=1
+[ "$service" = 1 ] && [ "$unit_dir" = "$test_root/etc/systemd/system" ] && systemd=1
+if [ -n "$test_root" ]; then                    # a test never writes outside its folder
+    for p in "$dest" "$bin_dir" "$unit_dir"; do
+        case "$(realpath -m "$p")/" in "$test_root"/*) ;; *) fail "XIAOLAB_BUILD_TEST: $p is outside $test_root" ;; esac
+    done
+fi
 
 # ---- checks: nothing is changed before all of them pass ----
 case "$dest/" in "$src"/*) fail "FOLDER must be outside the source folder $src" ;; esac
@@ -83,7 +99,7 @@ if [ "$make_link" = 1 ]; then
     if [ -e "$link" ] && [ ! -L "$link" ]; then fail "$link exists and is not a link; not replacing it"; fi
 fi
 if [ "$service" = 1 ]; then
-    installed="/etc/systemd/system/$unit_name"
+    installed="$test_root/etc/systemd/system/$unit_name"
     if [ -f "$installed" ]; then                # the service keeps its account and port unless given anew
         service_user="${service_user:-$(sed -n 's/^User=//p' "$installed")}"
         port="${port:-$(sed -n 's/.* --port \([0-9]*\).*/\1/p' "$installed")}"
@@ -100,7 +116,7 @@ if [ "$service" = 1 ]; then
     [ "$(id -u "$service_user")" != 0 ] || fail "the server never runs as root: choose a normal account"
     [ -d "$unit_dir" ] && [ -w "$unit_dir" ] || fail "cannot write in $unit_dir: run it with sudo, or --no-service"
     if [ "$systemd" = 1 ]; then
-        [ -d /run/systemd/system ] || fail "this computer does not run systemd: use --no-service"
+        [ -d "$test_root/run/systemd/system" ] || fail "this computer does not run systemd: use --no-service"
     fi
 fi
 port="${port:-8765}"
@@ -229,11 +245,11 @@ UNIT
     chmod 644 "$tmp_unit"
     mv "$tmp_unit" "$unit"
     if [ "$systemd" = 1 ]; then
-        systemctl daemon-reload
-        systemctl enable "$unit_name" >/dev/null 2>&1
-        systemctl restart "$unit_name"
+        "$systemctl" daemon-reload
+        "$systemctl" enable "$unit_name" >/dev/null 2>&1
+        "$systemctl" restart "$unit_name"
         sleep 2
-        if systemctl is-active --quiet "$unit_name"; then
+        if "$systemctl" is-active --quiet "$unit_name"; then
             echo "The service $unit_name runs (as $service_user, port $port)."
         else
             echo "build.sh: the service did not start; see: sudo systemctl status $unit_name; sudo journalctl -u $unit_name" >&2
