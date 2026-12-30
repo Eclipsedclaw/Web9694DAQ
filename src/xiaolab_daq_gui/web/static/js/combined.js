@@ -18,6 +18,8 @@ const PALETTE = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300
 const YUNITS = [["mv", T("mV from baseline")], ["adc", T("ADC from baseline")], ["raw", T("raw ADC")]];
 const ALIGNS = [["trigger", T("each trigger")], ["timestamp", T("timestamps")]];
 const Y_LABEL = { mv: "mV", adc: T("ADC counts"), raw: T("ADC counts") };
+const WINDOW_MAX_NS = 1e9;      // "Match within" at most 1 s, as the server takes it (E17: more was refused, and the
+                                // plot stopped without a word, also after a reload: the value was remembered)
 
 function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
 
@@ -48,7 +50,7 @@ export function combinedView(app, { getSource, onFiles }) {
   let traces = loadTraces();                       // [[brdID, ch], ...]; null: not chosen yet
   let yunit = YUNITS.some(([k]) => k === store("comb.y")) ? store("comb.y") : "mv";
   let align = store("comb.align") === "trigger" ? "trigger" : "timestamp";
-  let windowNs = Math.max(4, Number(store("comb.window")) || 1000);
+  let windowNs = Math.min(WINDOW_MAX_NS, Math.max(4, Number(store("comb.window")) || 1000));
   let zoom = null, eventNo = 0, events = 0, view = null, active = false;
   let yr = { mode: "auto", lo: -10, hi: 10, half: 10 };
   try { yr = { ...yr, ...(JSON.parse(store("comb.yrange") || "null") || {}) }; } catch (e) { /* the defaults */ }
@@ -64,9 +66,9 @@ export function combinedView(app, { getSource, onFiles }) {
   ySeg.title = t("mV: each channel minus its baseline (the mean of its first 20 samples), about 0.11 mV a count. ADC: the same in counts. Raw: the counts as recorded");
   const aSeg = segmented(ALIGNS.map(([k, v]) => [k, t(v)]), align, (v) => { align = v; store("comb.align", v); zoom = null; load(true); }, { label: t("Time 0") });
   aSeg.title = t("Each channel's trigger at time 0, or every channel placed by its trigger time tag against the first channel's: the same moment lines up (the boards' clocks start together)");
-  const winInput = h("input.input.num", { type: "number", min: "4", step: "1", value: String(windowNs), style: "width:110px", "aria-label": t("matching window (ns)"),
+  const winInput = h("input.input.num", { type: "number", min: "4", max: String(WINDOW_MAX_NS), step: "1", value: String(windowNs), style: "width:110px", "aria-label": t("matching window (ns)"),
                                           title: t("A channel's record is shown when its trigger time tag is this close to the first channel's (ns)"),
-                                          onchange: () => { windowNs = Math.max(4, Math.round(Number(winInput.value) || 1000)); winInput.value = String(windowNs); store("comb.window", windowNs); load(true); } });
+                                          onchange: () => { windowNs = Math.min(WINDOW_MAX_NS, Math.max(4, Math.round(Number(winInput.value) || 1000))); winInput.value = String(windowNs); store("comb.window", windowNs); load(true); } });
   const evInput = h("input.input.num", { type: "number", min: "0", value: "0", "aria-label": t("Record"), onchange: () => setEvent(Number(evInput.value) || 0) });
   const evCount = h("span.text2.small.num");
   const evGroup = h("div.group", h("span.label", t("Record")),

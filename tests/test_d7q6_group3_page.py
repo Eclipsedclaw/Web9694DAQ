@@ -144,5 +144,41 @@ class SplitterTests(PageCase):
         self.assertIn("touch-action: none", rule)
 
 
+# the Combined view with its own module (combined.js), the plots stubbed
+COMBINED = r"""
+import { CARD, done, reply, sleep, byClass, byLabel } from "./browser.js";
+const { combinedView } = await import("./js/combined.js");
+const app = { state: { run: { active: true, cards: [CARD] }, config: { config: { boards: [CARD] } } } };
+let seq = 3;
+const trace = (ch) => ({ board: 1, ch, present: true, mode: "raw", x0_ns: 0, step_ns: 2, y: [0, 1, 2], dt_ns: 0 });
+const VIEW = () => ({ source: "live", seq: ++seq, running: true, traces: [trace(0), trace(1)], range_ns: [0, 6],
+                      window_ns: 1000, pre: 0, spread_ns: 0, align: "timestamp" });
+localStorage.setItem("xiaolab.comb.traces", "[[1,0],[1,1]]");
+"""
+
+
+class MatchWindowTests(PageCase):
+    def test_e17_match_within_stays_in_the_servers_range(self):
+        """E17: "Match within" of the Combined view had no upper limit on the page, but the server takes at most 1e9 ns
+        (1 s): a larger value was refused (400), the plot stopped without a word at every refresh, and the value was
+        remembered, so it stayed stopped after a reload. Now the page keeps the value within 4 ns to 1 s, the one
+        remembered too."""
+        out = self.run_page(COMBINED + r"""
+            localStorage.setItem("xiaolab.comb.window", "5000000000");     // remembered from before: 5 s
+            const asked = [];
+            globalThis.answer = (url) => { asked.push(new URLSearchParams(url.split("?")[1]).get("window")); return reply(200, VIEW()); };
+            const combo = combinedView(app, { getSource: () => ({ source: "live", file: "" }) });
+            combo.setActive(true);
+            await sleep(100);
+            const input = byLabel(combo.controls, "matching window (ns)");
+            input.value = "3000000000";                                // 3 s typed
+            input.fire("change");
+            await sleep(100);
+            done({ asked, input: input.value, max: input.getAttribute("max"), kept: localStorage.getItem("xiaolab.comb.window") });
+        """, stubs={"plots.js": test_d7q8.STUBS["plots.js"]})
+        self.assertEqual(out, {"asked": ["1000000000", "1000000000"], "input": "1000000000", "max": "1000000000",
+                               "kept": "1000000000", "errors": []})
+
+
 if __name__ == "__main__":
     unittest.main()
