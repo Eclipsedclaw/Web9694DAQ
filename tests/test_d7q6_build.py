@@ -328,6 +328,20 @@ class BuildScriptTests(unittest.TestCase):
                                              "stopped: v1.0.1 in place", f"started: v1.0.0 {self.dest}/SJTU_XIAOLAB"])
         self.assertEqual((read(self.unit), p.returncode), (unit, 130))
 
+    def test_d7q8_cut_off_between_the_two_moves(self):
+        """D7Q8 (senior): an install cut off between the two moves of the swap (a power cut, a kill -9) leaves the
+        earlier build in FOLDER.previous, the new one in FOLDER.new and nothing in FOLDER. The next build.sh moves the
+        earlier build back into FOLDER first, so that it is in place while the new one is made, and there to go back
+        to; here that next build fails, and the earlier build is in place (it was deleted with FOLDER.previous)."""
+        self.build("--service-user", ME.pw_name)
+        os.rename(self.dest, self.dest + ".previous")           # cut off after the first move
+        shutil.copytree(self.dest + ".previous", self.dest + ".new", symlinks=True)
+        self.version("1.0.1")
+        write(os.path.join(self.sys, "pip_fails"), "")
+        p = self.build(ok=False)
+        self.assertEqual((self.pip_saw(), self.installed(), self.opt()), ("v1.0.0", "v1.0.0", ["XIAOLAB_DAQ_WEB"]))
+        self.assertIn("nothing was installed", p.stderr)
+
 
 class BuildDocsTests(unittest.TestCase):
     """What build.sh's help, README and INSTALL say about building (read only: build.sh is not run)."""

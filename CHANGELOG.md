@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.77 (2026-12-31)
+
+- An install cut off between its moves (review): after an install cut off between its two moves, the next build.sh first puts the earlier build back in its folder instead of deleting it
+
 ## v1.0.76 (2026-12-31)
 
 - build.sh's put-back cannot be cut off (review): a second Ctrl-C, a kill or a dropped ssh session while build.sh puts the earlier build back no longer stops that half way (before, it could leave no build in place and no server running)
