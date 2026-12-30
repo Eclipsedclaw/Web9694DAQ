@@ -3,8 +3,10 @@ Start. One test (or more) for each item, failing on v1.0.41: 1.1 with the resume
 1.11, 1.12, 1.14 and 1.6 (the free space before each run of a sequence)."""
 
 import asyncio
+import glob
 import json
 import os
+import signal
 import sys
 import time
 
@@ -347,3 +349,51 @@ class StartRetryTests(SeqTestCase):
         seq = await self.wait_seq_end(60)
         self.assertEqual(seq["state"], "stopped: run 2 could not start (testDAQ not found or not executable: /x)")
         self.assertEqual(len([d for d in self.activities("run sequence") if "trying again" in d]), len(tried))
+
+
+class OverdueTests(SeqTestCase):
+    """1.12 (C13): a testDAQ that goes on past its run time (it hangs) gets Stop from the server 2 min after the run
+    time, and Kill 5 min after that; the run is marked failed with the reason. In v1.0.41 nothing watched the time,
+    and a sequence waited for ever. Here 5 s and 1 s, and a testDAQ that ignores Stop."""
+
+    def kill_left(self):
+        """A testDAQ of this test still running (the one that ignores Stop, if the server did not end it): killed by
+        its pid, if its command line is this test's."""
+        for pid_file in glob.glob(os.path.join(self.root, "runs", "*", "testdaq.pid")):
+            try:
+                with open(pid_file) as f:
+                    pid = int(f.read().strip())
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    mine = self.root.encode() in f.read()
+                if mine:
+                    os.kill(pid, signal.SIGKILL)
+            except (OSError, ValueError):
+                pass
+
+    def record(self, run_dir):
+        with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    async def test_stopped_then_killed(self):
+        for name, value in (("OVERDUE_STOP_S", 5), ("OVERDUE_KILL_S", 1), ("KILL_AFTER_S", 0.5)):
+            self.addCleanup(setattr, runs_module, name, getattr(runs_module, name, None))
+            setattr(runs_module, name, value)
+        self.station.cfg.global_config.daqruntime = 2
+        await self.hardware()                                   # a run that ends on time is not touched
+        status, body = await self.post("/api/run/start")
+        self.assertEqual(status, 200, body)
+        await self.wait_ended(30)
+        run = self.record(body["run_dir"])
+        self.assertEqual((run["phase"], run["stopped_by"], run["killed_by"]), ("finished", None, None))
+        self.addCleanup(self.kill_left)
+        await self.hardware("trap '' TERM\necho 'Found 8 boards in configuration.'\nwhile true; do sleep 0.2; done")
+        status, body = await self.post("/api/run/start")
+        self.assertEqual(status, 200, body)
+        await self.wait_ended(30)
+        run = self.record(body["run_dir"])
+        self.assertEqual((run["phase"], run["stopped_by"], run["killed_by"], run["exit_code"]),
+                         ("failed", "server", "server", -9))
+        reason = "testDAQ was still running 5 s after its run time of 2 s: the server sent Stop, and Kill 1 s later"
+        self.assertEqual(run["errors"][0], reason)
+        self.assertIn(reason, self.activities("run overdue"))
+

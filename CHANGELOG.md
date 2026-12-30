@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.62 (2026-12-31)
+
+- A hanging testDAQ is stopped (1.12): a testDAQ still running 2 minutes after its run time gets Stop from the server, and Kill 5 minutes later; the run is marked failed with the reason, and the activity log has a "run overdue" line (in 56 full runs, testDAQ's last write came at most 5.2 s after the run time)
+
 ## v1.0.61 (2026-12-31)
 
 - Short disk errors no longer end a sequence (1.11): a run of a sequence that cannot start for a file-system error (for example a network folder briefly away) is tried again 4 times, 30 s apart, before the sequence stops

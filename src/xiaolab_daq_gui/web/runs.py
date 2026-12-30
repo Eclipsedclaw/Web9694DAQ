@@ -56,9 +56,16 @@ from xiaolab_daq_gui.web.files import (TTT_NS, channel_view, combined_view, refe
 from xiaolab_daq_gui.web.settings import PROJECT, write_atomic
 
 KILL_AFTER_S = 15           # Kill is offered when testDAQ has not ended this long after Stop
+OVERDUE_STOP_S = 120        # testDAQ still running this long after its run time (it hangs): the server sends Stop ...
+OVERDUE_KILL_S = 300        # ... and Kill this long after a Stop it did not end with; the run is failed (1.12)
+WATCHDOG = "server"         # who sent them, for the page and run.json
 LOG_LINES = 20000           # the newest lines of testDAQ's output that a page gets when it opens
 UNKNOWN_EXIT = -1000        # the wrapper ended without writing testDAQ's exit code
 NO_DATA = '"Write the .dat file" is off: {what}; send display_only_ok: true to start it all the same'
+
+
+def _span(s: float) -> str:
+    return f"{s / 60:g} min" if s >= 60 else f"{s:g} s"
 
 
 class RunError(RuntimeError):
@@ -114,6 +121,8 @@ class Active:
     bytes_in_files: int = 0                             # of the bytes in them
     clock: tuple | None = None                          # (time, ttt) of the newest data file's first triggers: the
                                                         # trigger times on the clock, for the data's age (v1.0.39)
+    running_at: float | None = None                     # when testDAQ said its boards run: its run time from then
+    overdue: str = ""                                   # what the server did as it ran on past its run time (1.12)
 
     def path(self, name: str) -> str:
         return os.path.join(self.run_dir, name)
@@ -390,7 +399,8 @@ class RunManager:
                                                        "note_at_start": a.note_at_start, "note_edits": a.note_edits,
                                                        "note_suffix": a.note_suffix, "extra": a.extra,
                                                        "stop_sent_at": a.stop_sent_at, "stopped_by": a.stopped_by,
-                                                       "display_dir": a.display_dir}))
+                                                       "display_dir": a.display_dir, "running_at": a.running_at,
+                                                       "overdue": a.overdue}))
 
     # ---- the configuration next to the data ----
     def _write_side_conf(self, a: Active, data_path: str, end: str = "") -> None:
@@ -509,8 +519,38 @@ class RunManager:
         code = self._ended(a)
         if code is not None:
             await self._finish(a, code)
-        elif now - self._last_publish >= 1.0:
+            return
+        self._overdue(a, now)
+        if now - self._last_publish >= 1.0:
             self.publish_state()
+
+    def _overdue(self, a: Active, now: float) -> None:
+        """testDAQ still running OVERDUE_STOP_S after its run time: it hangs (in v1.0.41 nothing watched, and a
+        sequence waited for ever: 1.12, C13). The server sends Stop, and Kill OVERDUE_KILL_S after a Stop it did not
+        end with (the server's or someone's); the run is marked failed with the reason. The run time counts from when
+        the boards run (configuring them takes a while), from the start if they never did: a run that ends on time
+        is never touched."""
+        if a.running_at is None and a.parser.state.phase in ("running", "stopping"):
+            a.running_at = now
+            self._write_current(a)          # kept over a server restart
+        runtime = a.cfg.global_config.daqruntime
+        if a.killed_by or now - (a.running_at or a.started) - runtime < OVERDUE_STOP_S:
+            return
+        late = f"testDAQ was still running {_span(OVERDUE_STOP_S)} after its run time of {runtime} s"
+        try:
+            if a.stop_sent_at is None:
+                self.stop(WATCHDOG)
+                a.overdue = f"{late}: the server sent Stop"
+            elif now - a.stop_sent_at >= OVERDUE_KILL_S:
+                self.kill(WATCHDOG)
+                a.overdue = (f"{a.overdue}, and Kill {_span(OVERDUE_KILL_S)} later" if a.overdue
+                             else f"{late} and {_span(OVERDUE_KILL_S)} after Stop: the server sent Kill")
+            else:
+                return
+        except RunError:                    # it has ended meanwhile
+            return
+        self._write_current(a)
+        self.station.activity(WATCHDOG, "run overdue", a.overdue)
 
     def _read_log(self, a: Active, final: bool = False) -> None:
         """New lines of testdaq.log; final: also the last line, if it has no line end."""
@@ -741,6 +781,9 @@ class RunManager:
             state.errors.append("the run ended while the web server was not watching; testDAQ's exit code is unknown")
         elif code < 0:
             state.errors.insert(0, f"testDAQ was ended by signal {-code}" + (" (Kill)" if a.killed_by else ""))
+        if a.overdue:                       # it ran on past its run time: failed, whatever its exit code (1.12)
+            state.phase = "failed"
+            state.errors.insert(0, a.overdue)
         ended_at = time.time()
         if a.reattached:                    # it may have ended while no server watched: when the wrapper said so (L15)
             try:
@@ -895,6 +938,9 @@ class RunManager:
                    display_dir=str(info.get("display_dir") or ""))
         if isinstance(info.get("stop_sent_at"), (int, float)):
             a.stop_sent_at, a.stopped_by = float(info["stop_sent_at"]), str(info.get("stopped_by") or "")
+        if isinstance(info.get("running_at"), (int, float)):
+            a.running_at = float(info["running_at"])
+        a.overdue = str(info.get("overdue") or "")
         self._begin(a)
         self.station.activity("server", "found a run going after a restart and follows it again", run_dir)
 
