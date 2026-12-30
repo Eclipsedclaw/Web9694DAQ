@@ -908,17 +908,21 @@ class RunManager:
         if a.overdue:                       # it ran on past its run time: failed, whatever its exit code (1.12)
             state.phase = "failed"          # (after 1.6's check, so that its reason comes first)
             state.errors.insert(0, a.overdue)
-        ended_at = time.time()
-        if a.reattached:                    # it may have ended while no server watched: when the wrapper said so (L15)
-            try:
-                ended_at = min(ended_at, os.path.getmtime(a.path("testdaq.exit")))
-            except OSError:
-                pass
+        ended_at = time.time()              # when testDAQ ended, as the wrapper wrote it: not when the reading of the
+        try:                                # last data ended (C9), nor when a server came back (L15)
+            ended_at = min(ended_at, os.path.getmtime(a.path("testdaq.exit")))
+        except OSError:
+            pass
         n = a.stats.totals()["waveforms"]
         count = (f", {n} waveforms in the run's data files" if a.complete else
                  f", {n} waveforms in the first {self._share(a)} of the run's data (the live view's count is incomplete: "
                  f"it reads for {self.station.settings.finish_read_s} s at most after a run; the data files are complete)")
-        end = f"ended {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(ended_at))}: {state.phase}" + (
+        stopped = ""                        # a stopped run says so, and after how long of its run time (C9)
+        if a.stop_sent_at is not None or state.stop_requested:
+            took = state.run_time if state.run_time is not None else state.t
+            stopped = (f", stopped{' by ' + a.stopped_by if a.stopped_by else ''} after {took} s of "
+                       f"{a.cfg.global_config.daqruntime} s")
+        end = f"ended {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(ended_at))}: {state.phase}{stopped}" + (
             count if state.phase == "finished" else f": {lost}" if lost else "")
         for data_path in list(a.side_confs):
             self._write_side_conf(a, data_path, end)
@@ -926,7 +930,9 @@ class RunManager:
                    "note_at_start": a.note_at_start, "note_edits": a.note_edits,
                    "config_files": [side_conf(p) for p in a.side_confs],
                    "started": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(a.started)),
-                   "ended": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ended_at)), "started_by": a.started_by,
+                   "ended": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ended_at)),
+                   "run_time_s": state.run_time,    # testDAQ's own "daq run time", in s; null if it did not say (C9)
+                   "started_by": a.started_by,
                    "stopped_by": a.stopped_by or None, "killed_by": a.killed_by or None, "simulator": a.simulator,
                    "exit_code": state.exit_code, "phase": state.phase, "stop_requested": state.stop_requested,
                    "data_files": [] if a.display_dir else state.data_files, "display_only": bool(a.display_dir),
