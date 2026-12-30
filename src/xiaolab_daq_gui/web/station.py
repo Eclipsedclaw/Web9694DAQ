@@ -396,6 +396,8 @@ class Station:
                               "Save as… another file")
         if os.path.exists(real) and not os.path.isfile(real):
             raise ConfigError(f"{path} is not a file")
+        if os.path.exists(real) and not os.access(real, os.W_OK):   # Save replaces the file through its folder,
+            raise ConfigError(f"{path} is read-only: Save as… another file")     # which ignored this (B11)
         return path
 
     def save_check(self, path: str | None = None) -> dict:
@@ -409,8 +411,8 @@ class Station:
             real = os.path.realpath(self.save_target(path))
         except ConfigError as err:
             return {"ok": False, "why": str(err)}
-        there = real if os.path.exists(real) else os.path.dirname(real)
-        if not os.access(there, os.W_OK):
+        there = os.path.dirname(real)   # Save writes a new file in the folder and puts it in place: the folder's
+        if not os.access(there, os.W_OK):   # right counts, also for a file there (the file's own: save_target, B11)
             return {"ok": False, "why": f"the server may not write {there}"}
         return {"ok": True, "why": None}
 

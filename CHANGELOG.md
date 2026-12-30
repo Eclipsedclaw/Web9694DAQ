@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.96 (2026-12-31)
+
+- Save keeps read-only files (B11): Save refuses a read-only file (its mode stays as it is), and the Save-as check now tests the folder, which is what a save needs
+
 ## v1.0.95 (2026-12-31)
 
 - Save refuses a file that would not read back (B10): Save refuses a configuration whose file would not read back the same (for example channelenable -1) and leaves the file untouched; other configurations with errors still save, and Start refuses them as before

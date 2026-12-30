@@ -71,6 +71,32 @@ class SaveTests(WebTestCase):
         r = await self.client.post("/api/config/save", json={}, headers=CHANGE)
         self.assertEqual(r.status, 200, await r.text())
 
+    async def test_b11_read_only_file_kept(self):
+        """B11: Save replaces the file through its folder (a new file put in its place), so a file made read-only in
+        a writable folder was replaced all the same; and the page's question (save_check) looked at the file's right,
+        not the folder's, so it said yes for a writable file in a folder the server may not write."""
+        await self.login("oper1")
+        await self.edit(lambda c: c["global"].update(daqruntime=7))
+        before = self.file()
+        os.chmod(self.conf, 0o444)
+        self.addCleanup(os.chmod, self.conf, 0o644)
+        r = await self.client.post("/api/config/save", json={}, headers=CHANGE)
+        self.assertEqual(r.status, 400, await r.text())
+        self.assertIn("is read-only", (await r.json())["error"])
+        self.assertEqual((self.file(), os.stat(self.conf).st_mode & 0o777), (before, 0o444))
+        target = await (await self.client.get("/api/config/target")).json()
+        self.assertFalse(target["ok"])
+        os.chmod(self.conf, 0o644)                      # a writable file in a folder the server may not write
+        folder = os.path.dirname(self.conf)
+        os.chmod(folder, 0o555)
+        self.addCleanup(os.chmod, folder, 0o755)
+        target = await (await self.client.get("/api/config/target")).json()
+        self.assertEqual((target["ok"], target["why"]), (False, f"the server may not write {os.path.realpath(folder)}"))
+        os.chmod(folder, 0o755)
+        r = await self.client.post("/api/config/save", json={}, headers=CHANGE)      # writable again: saved
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertNotEqual(self.file(), before)
+
 
 if __name__ == "__main__":
     unittest.main()
