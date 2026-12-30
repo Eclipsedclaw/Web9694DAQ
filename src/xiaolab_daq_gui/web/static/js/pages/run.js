@@ -25,6 +25,8 @@ const SEQ_ENDS = [T("interrupted: the server restarted"), T("interrupted: the co
 // "Write the .dat file" off: a run of the hardware keeps no data, it is only shown; asked before a start (K1)
 const NO_DATA_RUN = T('"Write the .dat file" is off: this run keeps no data, it is only shown live.');
 const NO_DATA_SEQ = T('"Write the .dat file" is off: the runs of this sequence keep no data, they are only shown live.');
+// a start on settings that changed after its question showed them (another operator, meanwhile) is refused (1.15)
+const changed = (err) => err.status === 409 && Boolean(err.data && err.data.conflict);
 
 function fmtRate(v) {
   if (v === null || v === undefined) return "—";
@@ -401,9 +403,12 @@ export function runPage(root, app) {
     if (!(await confirmDialog(t("Start a run of {t} s on {n} boards?", { t: p.runtime, n: p.boards }), lines,
                               noData ? t("Start without keeping data") : t("Start run"), noData ? "danger" : "primary"))) return;
     try {
-      const r = await startPost("/api/run/start", { note: noteBox.value, display_only_ok: noData }, t(NO_DATA_RUN));
+      const r = await startPost("/api/run/start", { note: noteBox.value, display_only_ok: noData, base: p.config_version }, t(NO_DATA_RUN));
       if (r !== undefined) toast(t("Run started"), "ok");
-    } catch (err) { fail(err); }
+    } catch (err) {
+      if (changed(err)) toast(t("The settings changed after the Start question opened: press Start run again to see them."), "error");
+      else fail(err);
+    }
   }
 
   // the note of the run going: that run only (its NAME.conf files follow, run.json keeps every edit); the next runs
@@ -512,7 +517,7 @@ export function runPage(root, app) {
   }
 
   async function sequenceDialog() {
-    const cfg = app.state.config.config, g = cfg.global;
+    const cfg = app.state.config.config, g = cfg.global, version = app.state.config.version;     // sent with the start (1.15)
     let kept = null;            // the last sequence's settings (this browser); none when storage is off or spoilt
     try { kept = JSON.parse(store("seq.last") || "null"); } catch (e) { kept = null; }
     const st = { kind: "repeat", count: 5, duration_s: g.daqruntime || 10, target: "threshold", board: "", values: "50, 100, 150, 200",
@@ -586,10 +591,18 @@ export function runPage(root, app) {
         } catch (err) { clear(listBox, h("span.warn-text", err.message)); }
       } }, icon("list"), t("Show the runs"))),
       listBox);
+    async function start() {        // true: started; undefined: the window stays; false: closed, the settings changed
+      try {
+        return (await startPost("/api/sequence/start", { ...spec(), base: version }, t(NO_DATA_SEQ))) === undefined ? undefined : true;
+      } catch (err) {
+        if (!changed(err)) throw err;
+        toast(t("The settings changed after this window opened: open Sequence… again to see them."), "error");
+        return false;
+      }
+    }
     showKind();
     const go = await dialog({ title: t("Run sequence"), body, wide: true,
-                              actions: [{ label: t("Cancel"), value: false }, { label: t("Start the sequence"), kind: "primary", icon: "run",
-                                          run: async () => ((await startPost("/api/sequence/start", spec(), t(NO_DATA_SEQ))) === undefined ? undefined : true) }] });
+                              actions: [{ label: t("Cancel"), value: false }, { label: t("Start the sequence"), kind: "primary", icon: "run", run: start }] });
     store("seq.last", JSON.stringify(st));
     if (go) toast(t("The sequence started"), "ok");
   }
