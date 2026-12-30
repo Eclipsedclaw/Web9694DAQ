@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.92 (2026-12-31)
+
+- A note being typed is kept (B12): a note typed on the Configuration page is no longer replaced by the old note when someone else changes the configuration while it is being saved
+
 ## v1.0.91 (2026-12-31)
 
 - Live page keeps its state (E3, E7-E10, E18): when the connection to the server comes back (e.g. after the ssh tunnel stalls), the page stays as it was: Pause, a zoom, the Measure range and a file's trigger are kept

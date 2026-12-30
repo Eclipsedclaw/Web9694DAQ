@@ -138,6 +138,7 @@ export function configPage(root, app) {
   let pumping = null, wanted = false, noteWanted = false;   // the writes going; another one to follow
   let unsent = null, notified = null, retryTimer = null;    // why the edits are not on the server; the last message
   let noteUnsent = false, gone = false;                     // the note did not go; the page was left
+  let noteGoing = false;                                    // the note is on its way to the server
   let stale = false;                                        // a newer configuration came while edits were waiting
   let leaving = false;                                      // the page is being closed: the writes must outlive it
 
@@ -210,7 +211,10 @@ export function configPage(root, app) {
   async function putNote(second) {
     let c;
     try {
-      c = await put("/api/note", { note: noteInput.value, base: version }, { keepalive: leaving });
+      // while it goes, a message of another change does not put the server's note of before into the box (B12: a
+      // 409 then sent that old note again, and what was typed was lost)
+      noteGoing = true;
+      c = await put("/api/note", { note: noteInput.value, base: version }, { keepalive: leaving }).finally(() => { noteGoing = false; });
     } catch (err) {
       if (conflict(err) && !second) {          // the configuration changed meanwhile: onto it, and the note again
         rebase(err.data.current);
@@ -661,7 +665,7 @@ export function configPage(root, app) {
     update(type, msg) {
       if (type === "sequence") showSeq();
       if (type !== "config" && type !== "settings") return;
-      if (type === "config" && !noteTimer && !noteWanted && !noteUnsent && document.activeElement !== noteInput) noteInput.value = msg.config.note || "";
+      if (type === "config" && !noteTimer && !noteWanted && !noteUnsent && !noteGoing && document.activeElement !== noteInput) noteInput.value = msg.config.note || "";
       if (type === "config" && msg.config.version !== version) {
         if (idle() && !typing()) adopt();
         else { stale = true; showProblems(); showHeader(); }      // after the edits waiting, or when the field is left
