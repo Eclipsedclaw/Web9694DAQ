@@ -103,6 +103,10 @@ export function settingsPage(root, app) {
       app.state.settings = await put("/api/settings", { changes });
       for (const k of Object.keys(changes)) delete changes[k];
       saveBtn.disabled = true;
+      // the page as the server keeps the settings now: its own as taken, and what others saved meanwhile (B17: their
+      // messages are left out while this page has changes, and Save did not draw the page again)
+      Object.assign(values, app.state.settings.values);
+      drawGrid();
       toast(t("Settings saved"), "ok");
     } catch (err) { fail(err); }
   }

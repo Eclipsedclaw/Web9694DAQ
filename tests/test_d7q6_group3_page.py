@@ -481,5 +481,36 @@ class ConfigPageTests(PageCase):
         self.assertEqual(out, {"meanwhile": typed, "notes": [typed, typed], "shown": typed, "errors": []})
 
 
+class SettingsPageTests(PageCase):
+    def test_b17_settings_page_shows_what_was_saved(self):
+        """B17: while the Settings page had changes not saved yet, it left out the messages of the settings that others
+        saved meanwhile (so as not to overwrite the fields being edited), and its own Save did not draw it again: their
+        changes stayed hidden until the next message. Now Save draws the page with the settings the server keeps."""
+        out = self.run_page(OPERATOR_APP + r"""
+            import { done, reply, sleep, byText, findAll } from "./browser.js";
+            const SETTINGS = __SETTINGS__;
+            const app = { ...OPERATOR, state: { settings: SETTINGS } };
+            const { settingsPage } = await import("./js/pages/settings.js");
+            globalThis.answer = (url, opts) => (url !== "/api/settings" ? reply(404, { error: "not here" })
+              : reply(200, { ...app.state.settings, values: { ...app.state.settings.values, ...JSON.parse(opts.body).changes } }));
+            const root = document.createElement("main");
+            const page = settingsPage(root, app);
+            const field = (label) => {
+              const l = findAll(root, (n) => n.classList.contains("label") && n.textContent === label)[0];
+              const cells = l.parentNode.children;
+              return findAll(cells[cells.indexOf(l) + 1], (n) => n.tagName === "INPUT")[0];
+            };
+            const options = field("simulator options");
+            options.value = "--short 0.1";                         // a change, not saved yet
+            options.fire("input");
+            app.state.settings = { ...SETTINGS, values: { ...SETTINGS.values, finish_read_s: 7 } };    // another operator's
+            page.update("settings");
+            byText(root, "BUTTON", "Save settings").fire("click");
+            await sleep(100);
+            done({ reading: field("reading after a run (s)").value, options: field("simulator options").value });
+        """.replace("__SETTINGS__", json.dumps(settings_payload())))
+        self.assertEqual(out, {"reading": "7", "options": "--short 0.1", "errors": []})
+
+
 if __name__ == "__main__":
     unittest.main()
