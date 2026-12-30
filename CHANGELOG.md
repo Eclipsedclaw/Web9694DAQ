@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.85 (2026-12-31)
+
+- setup.sh and build.sh use the same Python (F15): both use /usr/bin/python3 unless PYTHON=... says otherwise, so the tests run on the Python of the service; setup.sh refuses a PYTHON that does not exist and says when the existing SJTU_XIAOLAB environment was made from another Python, with the command to make it again
+
 ## v1.0.84 (2026-12-31)
 
 - Version steps commit only tracked files (F9): ./version.sh now commits the files git already tracks plus the CHANGELOG and the version number; a new file in the folder (a local configuration, data, a key) is listed and left out, so it cannot reach GitHub with the next version; .gitignore also keeps out .dat, .root, logs, top-level .conf files, .env and keys
