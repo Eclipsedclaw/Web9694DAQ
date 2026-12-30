@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.100 (2026-12-31)
+
+- Two board-list changes at once are not merged (B7): when two people change the board list at the same time, the second Save is refused with a clear message and shows the other person's boards, instead of a wrong merge
+
 ## v1.0.99 (2026-12-31)
 
 - A sequence fixes its raw folder at its start (B8): a sequence turns a relative raw-data folder into a full path when it starts, so its later steps cannot write elsewhere

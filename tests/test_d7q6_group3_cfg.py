@@ -169,5 +169,25 @@ class SequenceFolderTests(WebTestCase):
         self.assertEqual(st.cfg.global_config.rawdataFileDir, "rel_raw")          # the edited one is not changed
 
 
+class BoardMergeTests(PageScriptCase):
+    def test_b7_two_board_list_changes_not_merged(self):
+        """B7: when this page added, removed or moved a board and someone else did too, this page's list won and the
+        other's change was lost without a word. mergeBoards now gives null then (the page shows theirs and says so);
+        one side's list change and edits of the same boards are merged as before."""
+        got = self.run_page("""import "./browser.js";
+import { mergeBoards } from "./js/pages/config.js";
+const b = (id, thr = 100) => ({ brdID: id, IP: id + ".19", thresholds: [thr] });
+const base = [b(1), b(2)];
+const both = mergeBoards([b(1), b(2), b(9)], base, [b(1)]);                 // they added 9, I removed 2
+const mineOnly = mergeBoards([b(1, 150), b(2)], base, [b(1), b(2), b(3)]);  // they edited 1, I added 3
+const theirsOnly = mergeBoards([b(1), b(2), b(9)], base, [b(1, 120), b(2)]);   // they added 9, I edited 1
+console.log("RESULT " + JSON.stringify({ both, mineOnly: mineOnly.map((x) => [x.brdID, x.thresholds[0]]),
+  theirsOnly: theirsOnly.map((x) => [x.brdID, x.thresholds[0]]) }));
+""")
+        self.assertIsNone(got["both"])
+        self.assertEqual(got["mineOnly"], [[1, 150], [2, 100], [3, 100]])
+        self.assertEqual(got["theirsOnly"], [[1, 120], [2, 100], [9, 100]])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -168,6 +168,7 @@
  "Job queued: {title}": "任务已排队：{title}",
  "Jobs": "任务",
  "Keep the newest record of each channel shown: zoom and Measure then work on that copy until Pause again": "保留每个显示通道的最新记录：在再次按暂停之前，缩放和测量都作用于这份副本",
+ "Someone else added, removed or moved boards while you did too: your edit could not be applied. The configuration shown is theirs now: make your change again.": "有人在你修改的同时也添加、删除或移动了板卡：你的修改未能应用。现在显示的是对方的配置，请重新修改。",
  "The note of the next runs: kept with the configuration (Save writes it into the file) and with every run started from now on, in its run folder and next to each of its data files as NAME.conf. A run going keeps its own note: edit that on the Run page.": "下次及以后运行的备注：与配置一起保存（“保存”会把它写入配置文件），并随此后开始的每次运行保存在其运行文件夹中，以及每个数据文件旁的 NAME.conf 中。正在进行的运行保留自己的备注：请在运行页面编辑它。",
  "Kill": "强制终止",
  "Kill testDAQ": "强制终止 testDAQ",
