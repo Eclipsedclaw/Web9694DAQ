@@ -549,8 +549,10 @@ class RunManager:
         if a.stop_sent_at is None or time.time() - a.stop_sent_at < KILL_AFTER_S:
             raise RunError(f"Kill is possible {KILL_AFTER_S} s after Stop")
         child = self._read_int(a.path("testdaq.pid"))
-        # testDAQ itself, so that the wrapper writes down how it ended; the wrapper only if testDAQ is unknown
-        targets = [child] if child and pid_runs(child, a.path("testdaq.conf")) else [a.wrapper_pid]
+        # testDAQ itself, so that the wrapper writes down how it ended; the wrapper only if testDAQ is unknown, and only
+        # if it is still this run's wrapper (C15: its pid may belong to another program by now)
+        targets = [child] if child and pid_runs(child, a.path("testdaq.conf")) else \
+            [a.wrapper_pid] if pid_runs(a.wrapper_pid, a.path("testdaq.pid")) else []
         killed = False
         for pid in targets:
             try:
