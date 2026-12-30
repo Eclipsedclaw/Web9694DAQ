@@ -218,5 +218,31 @@ class SameButtonsTests(PageCase):
         self.assertEqual(out, {"n": 2, "same": True, "errors": []})
 
 
+class HistogramZoomTests(PageCase):
+    def test_e4_zoom_stays_when_the_bin_width_changes(self):
+        """E4: the live histogram's x axis says its bin width ("ADC (4 codes a bin)"), which changes nearly every
+        second when pulses come; the plot took any change of its axis texts for another kind of plot, so it was made
+        anew and its zoom was reset every second. Now only another kind of plot (FFT or histogram) does that; the x
+        axis's text is taken anew at every drawing."""
+        out = self.run_page(r"""
+            import { done, made } from "./browser.js";
+            const { XYPlot } = await import("./js/plots.js");
+            const xy = new XYPlot(document.createElement("div"), {});
+            const hist = (w) => ({ xLabel: w > 1 ? `ADC (${w} codes a bin)` : "ADC", yLabel: "entries", stepped: true });
+            const label = () => { const l = made[made.length - 1].opts.axes[0].label; return typeof l === "function" ? l() : l; };
+            xy.set([8000, 8004, 8008], [3, 5, 0], hist(4));
+            xy.selected({ select: { left: 10, width: 40 }, posToVal: (px) => 8000 + px / 10, setSelect() {} });   // a drag
+            const zoomed = xy.zoomed;
+            xy.set([8000, 8008, 8016], [6, 2, 0], hist(8));         // the next second: pulses made the bins wider
+            const next = { zoomed: xy.zoomed, plots: made.length, label: label(), scale: made[made.length - 1].scales.x };
+            xy.set([0, 1, 2], [-60, -40, -50], { xLabel: "MHz", yLabel: "dBFS", stepped: false });     // FFT: another x axis
+            done({ zoomed, next, fft: { zoomed: xy.zoomed, plots: made.length, label: label() } });
+        """, stubs={})
+        self.assertEqual(out, {"zoomed": [8001, 8005],
+                               "next": {"zoomed": [8001, 8005], "plots": 1, "label": "ADC (8 codes a bin)",
+                                        "scale": {"min": 8001, "max": 8005}},
+                               "fft": {"zoomed": None, "plots": 2, "label": "MHz"}, "errors": []})
+
+
 if __name__ == "__main__":
     unittest.main()
