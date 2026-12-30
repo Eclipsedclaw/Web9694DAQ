@@ -268,6 +268,47 @@ class HiddenTabTests(PageCase):
         self.assertEqual(out, {"hidden": 0, "shown": 1, "errors": []})
 
 
+class AgeLineTests(PageCase):
+    def test_e7_no_false_age_after_pause_or_a_view_switch(self):
+        """E7: the line "Newest trigger shown: N s ago" counts on from the newest view shown. After a view switch
+        (Combined and back) or Pause and on again, it went on from the view shown before, until the next answer came:
+        "312 s ago, so the plots lag behind the run" after 5 minutes away, for as long as that answer took. Now the
+        line waits for the next view."""
+        out = self.run_page(PANEL + r"""
+            let perf = 1_000_000;                                   // the page's performance.now(), moved by the test
+            performance.now = () => perf;
+            localStorage.setItem("xiaolab.wave.sel.1", "[0]");
+            const app = { state: { run: RUN, config: { config: { boards: [CARD] } } } };
+            let seq = 3, hold = false;
+            const held = [];
+            const fresh = () => reply(200, { ...liveView([record(0)]), seq: ++seq, data_age_s: 0.3 });
+            globalThis.answer = () => (hold ? new Promise((ok) => held.push(ok)) : fresh());     // hold: a slow tunnel
+            const panel = wavePanel(app);
+            const line = panel.el.children[1];                      // how old the newest trigger shown is
+            const text = () => (line.classList.contains("hidden") ? "" : line.textContent);
+            const age = async () => { for (let i = 0; i < 100 && !text(); i++) await sleep(20); return text(); };
+            const live = await age();
+            byText(panel.controls, "BUTTON", "Combined").fire("click");      // the Combined view for 5 minutes
+            perf += 312_000;
+            hold = true;
+            byText(panel.controls, "BUTTON", "Channels").fire("click");      // back: the plots are asked for
+            const back = text();
+            hold = false;
+            held.splice(0).forEach((ok) => ok(fresh()));
+            const again = await age();
+            const pause = byText(panel.controls, "BUTTON", "Pause");
+            pause.fire("click");                                    // Pause for 5 minutes
+            await sleep(50);
+            perf += 312_000;
+            hold = true;
+            pause.fire("click");                                    // on again: the plots are asked for
+            await sleep(1200);                                      // the panel's 1-s timer shows the line
+            done({ live, back, again, resumed: text() });
+        """)
+        now = "Newest trigger shown: 0.3 s ago"
+        self.assertEqual(out, {"live": now, "back": "", "again": now, "resumed": "", "errors": []})
+
+
 # the pages, for the tests of app.js: each notes that it was made and what it was told
 RESYNC_STUBS = {f"pages/{p}.js": ('export function %sPage() { globalThis.seen.made.push("%s"); '
                                   'return { update(type) { globalThis.seen.updates.push(type); } }; }\n') % (p, p)

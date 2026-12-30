@@ -233,6 +233,7 @@ export function wavePanel(app, { onBoard } = {}) {
     viewMode = v;
     store("wave.view", v);
     viewSeg.set(v);
+    shownAge = null;              // the age line waits for the next view (E7)
     const comb = v === "combined";
     for (const x of [boardGroup, chanGroup, howStack, sub, body]) x.classList.toggle("hidden", comb);
     if (comb) togglePicker(false);
@@ -452,6 +453,7 @@ export function wavePanel(app, { onBoard } = {}) {
     opening += 1;                                     // a file still being read is not shown after all
     source = v;
     compared = null;
+    shownAge = null;                                  // the age line waits for the next live view (E7)
     store("wave.source", v);
     resetZoom();
     if (v === "file") await openFile(file); else { fileInfo = null; fillBoards(); showCards(); showControls(); retake(); combo.sourceChanged(); }
@@ -654,6 +656,9 @@ export function wavePanel(app, { onBoard } = {}) {
   // live view moves on). Another board, plot type or average at Pause takes the newest again ----
   function setPaused(on) {
     paused = on;
+    // the age line waits for the next live view: it counted on from the view shown before (E7: after Pause and on
+    // again, or a view switch, "312 s ago, so the plots lag behind the run" until the next answer came)
+    shownAge = null;
     pauseBtn.classList.toggle("on", on);
     pauseBtn.setAttribute("aria-pressed", on ? "true" : "false");
     if (on) { if (source === "live") freeze(); showControls(); return; }
