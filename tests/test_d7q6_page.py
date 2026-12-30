@@ -359,6 +359,60 @@ class FileDialogTests(PageScriptCase):
         self.assertEqual((out["folder"], out["shown"], out["toasts"]), ("/data/raw", True, []))
 
 
+class RunPageBuildTests(PageScriptCase):
+    # the parts of the Run page that start something: each notes when it starts and when it is stopped
+    STUBS = {
+        "wavepanel.js": """
+            export function wavePanel() {
+              const timer = setInterval(() => {}, 1000);               // the live panel's 1-s timer
+              globalThis.seen.made.push("live panel");
+              return { el: document.createElement("div"), controls: document.createElement("div"), showBoard: () => true,
+                       board: () => 1, update() {}, restyle() {},
+                       unmount() { clearInterval(timer); globalThis.seen.made.push("live panel stopped"); } };
+            }
+        """,
+        "plots.js": """
+            export class LinePlot {
+              constructor() { globalThis.seen.made.push("plot"); }
+              setPoints() {}
+              restyle() {}
+              destroy() { globalThis.seen.made.push("plot stopped"); }
+            }
+        """,
+        "setupview.js": """
+            export function setupView() {
+              if (globalThis.breakSetup) throw new Error("the setup drawing broke");
+              return { el: document.createElement("div"), render() {} };
+            }
+        """,
+        "tools/rootconv.js": "export function busyText() { return ''; }\n",
+    }
+
+    def test_e14_failed_build_stops_its_timers(self):
+        """2.10 (E14): the live panel starts its 1-s timer before the rest of the Run page is built; when a later
+        part failed, nothing stopped it, and every reconnect (which builds the page again) added one more. Now what
+        the build started is stopped when it fails, and the error still reaches the page."""
+        out = self.run_page("""
+            import { done, seen } from "./browser.js";
+            const { runPage } = await import("./js/pages/run.js");
+            const app = { me: { user: null }, can: () => false,
+                          state: { run: null, sequence: null, stats: null, links: null, root: null, log: [],
+                                   settings: { values: { convert_to_root: false, build_events: false, use_simulator: true } },
+                                   config: { config: { global: { writeRawFile: false, trigmode: 1, daqruntime: 10 } },
+                                             trig_modes: {}, window_samples: 0 } } };       // no boards: the summary fails
+            const build = () => { seen.made.length = 0;
+                                  try { runPage(document.getElementById("main"), app); return ["built"]; }
+                                  catch (err) { return [err.constructor.name, ...seen.made]; } };
+            globalThis.breakSetup = true;
+            const early = build();                       // fails after the live panel started
+            globalThis.breakSetup = false;
+            const late = build();                        // fails after the plot too
+            done({ early, late });
+        """, self.STUBS)
+        self.assertEqual(out["early"], ["Error", "live panel", "live panel stopped"])
+        self.assertEqual(out["late"], ["TypeError", "live panel", "plot", "plot stopped", "live panel stopped"])
+
+
 class JobListPageTests(PageScriptCase):
     def test_d4_page_keeps_a_short_job_list(self):
         """2.2 (D4), on the page: it kept every job it was told of, so the list of a page left open grew without end

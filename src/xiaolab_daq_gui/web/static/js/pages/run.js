@@ -42,7 +42,19 @@ export function viewerNotice(app, text) {
            app.me.user ? null : h("button.btn.btn-sm", { type: "button", onclick: () => window.xiaolabSignIn() }, t("Sign in")));
 }
 
+// What the build of the page starts (the live panel's 1-s timer, the plots) is stopped when a later part of it fails:
+// the page shows the error, and a reconnect builds it again (2.10, E14: the timers of every failed build ran on).
 export function runPage(root, app) {
+  const started = [];
+  try {
+    return buildRunPage(root, app, started);
+  } catch (err) {
+    for (const stop of started.reverse()) { try { stop(); } catch (e) { /* the others still */ } }
+    throw err;
+  }
+}
+
+function buildRunPage(root, app, started) {
   const page = h("div.page.fit.run-page");
   root.appendChild(page);
   const summary = h("span.sub");
@@ -98,6 +110,7 @@ export function runPage(root, app) {
   // ---- waveforms | progress and output ----
   let boardEls = [];          // the rows of the card table (before the panel: it reports its board at once)
   const waves = wavePanel(app, { onBoard: (id) => markBoard(id) });
+  started.push(() => waves.unmount());
   const tiles = h("div.stats.compact");
   const countNote = h("div.hint.hidden");     // the counters of a run that ended before the live view read all of it
   const cardRows = h("tbody");
@@ -139,6 +152,7 @@ export function runPage(root, app) {
   setTab(tab);
 
   const plot = new LinePlot(plotBox, { xLabel: t("run time (s)"), yLabel: "MB/s" });
+  started.push(() => plot.destroy());
 
   // one row per card: its number (the first is the trigger master), address, link and state
   function boardsKey() { return runCards(app).map((b) => `${b.brdID}@${b.IP}`).join(","); }

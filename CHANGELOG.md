@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.52 (2026-12-31)
+
+- Run page build errors stop their timers (2.10): a Run page whose build fails stops the live panel's timer and the plot it had started, so reconnects no longer pile up hidden plot panels
+
 ## v1.0.51 (2026-12-31)
 
 - File dialog when last time's folder is gone (2.9): the file dialog shows the data folders when the folder of last time is gone, instead of only an error
