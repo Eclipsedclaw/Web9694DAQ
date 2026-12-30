@@ -268,5 +268,41 @@ class HiddenTabTests(PageCase):
         self.assertEqual(out, {"hidden": 0, "shown": 1, "errors": []})
 
 
+# the pages, for the tests of app.js: each notes that it was made and what it was told
+RESYNC_STUBS = {f"pages/{p}.js": ('export function %sPage() { globalThis.seen.made.push("%s"); '
+                                  'return { update(type) { globalThis.seen.updates.push(type); } }; }\n') % (p, p)
+                for p in ("run", "config", "tools", "settings", "users")}
+
+
+class ResyncTests(PageCase):
+    def test_e3_page_kept_when_the_connection_comes_back(self):
+        """E3: every "hello" after the first (the live connection made again after a stall, or a page that fell
+        behind the server's messages) built the page anew: Pause, a zoom, the Measure range and a file's trigger (back
+        to 0) were lost, after a 15 s stall of the ssh tunnel. Now the page stays and is told the whole state as its
+        usual messages; another user or role still gets the page built anew."""
+        out = self.run_page(r"""
+            import { ME, STATE, bootApp, done, fastTimers, reply, seen, send, sleep, sockets } from "./browser.js";
+            fastTimers(50);                                         // the page's waits (before connecting again), shortened
+            seen.updates = [];
+            const ws = await bootApp();                             // the first hello: the Run page is made
+            const run = { active: true, phase: "running", t: 10, runtime: 1800, run_dir: "/runs/x", cards: [] };
+            send(ws, { type: "hello", me: ME, state: { ...STATE, run } });       // the page fell behind: the whole state
+            const fellBehind = { made: [...seen.made], updates: [...seen.updates] };
+            ws.onclose();                                           // the connection is lost (a stalled tunnel), and made again
+            for (let i = 0; i < 100 && sockets.length < 2; i++) await sleep(10);
+            sockets[1].readyState = 1;
+            send(sockets[1], { type: "hello", me: ME, state: { ...STATE, run } });
+            const reconnected = [...seen.made];
+            const OPER = { ...ME, user: "oper1", role: "operator", can: { view: true, control: true, admin: false } };
+            send(sockets[1], { type: "hello", me: OPER, state: STATE });          // signed in as someone else meanwhile
+            done({ fellBehind, reconnected, other: [...seen.made], app: window.xiaolab.state.run === null });
+        """, browser=test_d7q6_page.FAKE_BROWSER, stubs=RESYNC_STUBS)
+        self.assertEqual(out["fellBehind"]["made"], ["run"])
+        self.assertEqual(sorted(set(out["fellBehind"]["updates"])),
+                         sorted(["log_reset", "log", "run", "stats", "config", "settings", "links", "root", "root_done",
+                                 "memory", "roots", "sequence", "job"]))
+        self.assertEqual((out["reconnected"], out["other"], out["app"]), (["run"], ["run", "run"], True))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -138,12 +138,15 @@ function connect() {
   ws.onmessage = (ev) => {
     lastMessage = Date.now();
     const msg = JSON.parse(ev.data);
+    const who = app.me && `${app.me.user}|${app.me.role}`;      // signed in as, before this message
     applyMessage(msg);
     if (msg.type === "hello") {
       retry = 0;
       setConnected(true);
       if (outdated(msg.state.version)) return;
-      if (firstHello) { firstHello = false; start(); } else { renderTop(); route(true); }
+      if (firstHello) { firstHello = false; start(); }
+      else if (app.page && who === `${app.me.user}|${app.me.role}`) { renderTop(); resync(); }
+      else { renderTop(); route(true); }         // another user or role: the page is made for it
       return;
     }
     if (msg.type === "root_done") notifyRoot(msg.result);
@@ -156,6 +159,22 @@ function connect() {
     const wait = Math.min(15000, 500 * 2 ** retry++);
     setTimeout(reconnect, wait);
   };
+}
+
+// The whole state again (a connection made again after a stall, or a page that fell behind the server's messages):
+// the page shown is told all of it as the messages it follows, so that it keeps what it holds, such as Pause, a zoom,
+// the Measure range or a file's trigger (E3: it was made anew, and all of these were lost). The log: its newest 3000
+// lines, as a page made anew shows; "root_done": a conversion may have ended meanwhile (no toast for it here).
+function resync() {
+  const s = app.state;
+  for (const msg of [{ type: "log_reset" }, { type: "log", lines: (s.log || []).slice(-3000) }, { type: "run", run: s.run },
+                     { type: "stats", stats: s.stats }, { type: "config", config: s.config },
+                     { type: "settings", settings: s.settings }, { type: "links", links: s.links }, { type: "root", root: s.root },
+                     { type: "root_done" }, { type: "memory", memory: s.memory }, { type: "roots", roots: s.roots },
+                     { type: "sequence", sequence: s.sequence }, { type: "job" }]) {
+    updateTop(msg.type);
+    if (app.page && app.page.update) app.page.update(msg.type, msg);
+  }
 }
 
 // Before connecting again: may this browser still look in? (P5: with guests off, a page whose sign-in ended tried
