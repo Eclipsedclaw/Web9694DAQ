@@ -1951,8 +1951,22 @@ class PageTests(WebTestCase):
                  "not read out", "no waveform"}                                    # why a combined trace is missing
         used |= {"ok", "failed", "mismatch", "unchecked", "unreadable", "cancelled", "exists", "damaged",   # conversions
                  "queued", "running", "cancelling", "done"}                                      # jobs
+        # the activity log (Users page: t(a.action)): the action of every station.activity(user, action, ...) call
+        # (E13); the one action made from a value, "run ended: <phase>", with the phases a run ends in
+        py = "".join(open(p, encoding="utf-8").read() for p in glob.glob(str(PROJECT / "src" / "**" / "*.py"),
+                                                                           recursive=True))
+        actions = re.findall(r"""\.activity\(\s*[^,()]+(?:\([^()]*\))?\s*,\s*(f?)(["'])((?:\\.|(?!\2).)*)\2""", py)
+        self.assertEqual(len(actions), py.count(".activity("), "a station.activity call this test cannot read")
+        self.assertEqual(sorted(text for f, _, text in actions if f), ["run ended: {state.phase}"])
+        used |= {text for f, _, text in actions if not f} | {"run ended: finished", "run ended: failed"}
         missing = sorted(text for text in used if text not in zh)
         self.assertEqual(missing, [])
+        # and no entry that nothing uses any more (E19): each is one of the texts above or written in a script or
+        # in the server's code (as it is, or escaped in a JS or Python string)
+        code = js + py + "".join(open(p, encoding="utf-8").read() for p in glob.glob(str(STATIC / "*.html")))
+        unused = sorted(k for k in zh if k not in used and
+                        not any(v in code for v in (k, json.dumps(k, ensure_ascii=False)[1:-1], k.replace("'", "\\'"))))
+        self.assertEqual(unused, [])
 
 
 if __name__ == "__main__":

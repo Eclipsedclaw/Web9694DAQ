@@ -848,7 +848,7 @@ export function wavePanel(app, { onBoard } = {}) {
       const has = ch.trigger !== null && ch.trigger !== undefined;
       clear(x.meta, ch.present && ch.data ? [has ? `#${ch.trigger} · ` : "", h("span.wave-mu", `μ ${ch.mean.toFixed(0)} · `),
                                              `σ ${ch.std.toFixed(2)}`] : null);           // a narrow plot leaves μ out
-      x.meta.title = ch.present ? `${has ? t("trigger {k} · ", { k: ch.trigger }) : ""}${fmtInt(ch.nsamps)} ${t("samples")} · μ ${fmtNum(ch.mean, 1)} · σ ${fmtNum(ch.std, 2)} · baseline ${fmtNum(ch.baseline, 1)} · min ${fmtInt(ch.minimum)} · max ${fmtInt(ch.maximum)}` : "";
+      x.meta.title = ch.present ? `${has ? t("trigger {k} · ", { k: ch.trigger }) : ""}${fmtInt(ch.nsamps)} ${t("samples")} · μ ${fmtNum(ch.mean, 1)} · σ ${fmtNum(ch.std, 2)} · ${t("baseline")} ${fmtNum(ch.baseline, 1)} · ${t("min")} ${fmtInt(ch.minimum)} · ${t("max")} ${fmtInt(ch.maximum)}` : "";
       if (ch.notKept) { x.empty.classList.remove("hidden"); setText(x.empty, t("not in the records kept at Pause")); }
       const recId = isFile ? `trigger ${view.trigger}` : `${ch.ttt}|${ch.nsamps}`;
       const m = showPlot(x, ch, from, recId);

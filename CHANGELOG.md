@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.88 (2026-12-31)
+
+- Chinese page texts completed (E13, E19, E20): the waveform tooltip's baseline, min and max and one activity-log text are now in Chinese, 9 entries the page no longer used are removed, and the test now checks every activity text and fails on an unused entry
+
 ## v1.0.87 (2026-12-31)
 
 - Documents name this repository (F18): no links to folders outside it (ad9694daqtrigchain and the analysis scripts are named as separate repositories), the folder is called Web9694DAQ, and the version examples use versions a clone has
