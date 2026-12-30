@@ -4,7 +4,7 @@ Back to the [README](README.md).
 
 ## Install and update (on $YOUR_SERVER)
 
-1. Once, as your normal user (no sudo), set up this folder: it downloads the exact packages of `requirements.lock` from the official PyPI server into `wheels/` and makes the Python environment `SJTU_XIAOLAB/`.
+1. Once, as your normal user (no sudo), set up this folder: it downloads the exact packages of `requirements.lock` from the official PyPI server into `wheels/` and makes the Python environment `SJTU_XIAOLAB/` with `/usr/bin/python3`, the Python that build.sh uses for the service, whatever `python3` your PATH finds first (for another one, give both the same: `PYTHON=/path/to/python3 ./setup.sh`, `sudo env PYTHON=/path/to/python3 ./build.sh`). An environment made earlier with another Python is kept, and setup.sh says so.
 
    ```bash
    cd $YOUR_INSTALL_DIR/XIAOLAB_DAQ_GUI

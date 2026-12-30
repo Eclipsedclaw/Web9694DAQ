@@ -3,14 +3,17 @@
 #   wheels/        the Python packages of requirements.lock, downloaded from https://pypi.org (never a mirror);
 #                  build.sh installs from these files only, so a build needs no network
 #   SJTU_XIAOLAB/  the Python environment for running (./run_web.sh) and testing (./run_tests.sh) here
-# Safe to run again; it only adds what is missing.
+# Safe to run again; it only adds what is missing. The environment is made with /usr/bin/python3, the Python that
+# build.sh uses for the service (another one: PYTHON=/path/to/python3 ./setup.sh, and the same PYTHON for build.sh).
 set -euo pipefail
 cd "$(dirname "$0")"
 venv=SJTU_XIAOLAB
+python="${PYTHON:-/usr/bin/python3}"
 if [ "$(id -u)" -eq 0 ]; then
     echo "Run setup.sh as your normal user, without sudo: the files of this folder should stay yours." >&2
     exit 1
 fi
+[ -x "$python" ] || { echo "No Python at $python (set PYTHON=...)" >&2; exit 1; }
 
 # an environment remembers the folder it was made in (activate, pip): make it again if this folder moved
 if [ -x "$venv/bin/python" ] && ! grep -qF "$PWD/$venv" "$venv/bin/activate"; then
@@ -19,7 +22,13 @@ if [ -x "$venv/bin/python" ] && ! grep -qF "$PWD/$venv" "$venv/bin/activate"; th
 fi
 if [ ! -x "$venv/bin/python" ]; then
     echo "Creating the Python environment $venv/"
-    python3 -m venv --prompt "$venv" "$venv"
+    "$python" -m venv --prompt "$venv" "$venv"
+fi
+# an environment made earlier by another Python (e.g. python3 from another project's environment on PATH) is kept,
+# but said: the tests here would then not use the Python of the service
+home="$(sed -n 's/^home *= *//p' "$venv/pyvenv.cfg" 2>/dev/null || true)"
+if [ -n "$home" ] && [ "$(readlink -f "$home/python3")" != "$(readlink -f "$python")" ]; then
+    echo "Note: $venv/ was made with the Python in $home, not $python (build.sh's); to make it again: rm -rf $venv && ./setup.sh" >&2
 fi
 pip=("$venv/bin/python" -m pip --disable-pip-version-check)
 # no pip.conf or PIP_* variable may add a mirror: the packages come from https://pypi.org only
