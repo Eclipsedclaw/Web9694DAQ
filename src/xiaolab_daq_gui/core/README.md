@@ -50,7 +50,7 @@ Some of it is not in the comments of `testdaq.conf`; it comes from `testDAQ.cpp`
 |---|---|
 | `run#####_file####_DATE_TIME.dat` | what testDAQ writes (below); a new file every 2 GiB |
 | `NAME.conf` next to it | the exact configuration of the run, readable by `testDAQ -c`, with the note and the run's facts (run folder, who started it and when, how it ended) as `#` comment lines on top; it stays with the data wherever they are copied, and the page compares a file it opens with it |
-| `NAME.root` | raw2root_new's ROOT file, written after the run (as `NAME.root.part` until it is checked to hold the same waveforms per channel as the `.dat` file) |
+| `NAME.root` | raw2root_new's ROOT file, written after the run when *Convert to ROOT after the run* is on (off by default), or from Tools (as `NAME.root.part` until it is checked to hold the same waveforms per channel as the `.dat` file) |
 | `NAME_events.root` | every card per trigger (below), when Build events is on or asked for in Tools |
 | `<save folder>/<date>_<time>/` | the run record: `testdaq.conf` (with the note), `testdaq.log` (all testDAQ printed), `run.json` (who, when, how it ended, the data files, the waveforms, the ROOT and event files, the sequence step), `raw2root.log`, `eventbuild.log`, `NAME.info.txt` |
 

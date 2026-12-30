@@ -35,7 +35,7 @@ Then open **http://localhost:8765** (VS Code Remote-SSH: add port 8765 on the **
 2. **Run** → **Check links**: each card's dot turns green.
 3. **Start run** (the note can be edited once more; the switches beside it: **Write the .dat file**, off = shown live only, **Convert to ROOT after the run**, **Build events**), or **Sequence…** for several runs one after the other (repeats, or a scan of the thresholds or the record window).
 4. Watch it: the waveforms on the left; the tabs **Plot** (what the plots show), **Progress** (each card's state, triggers, rates) and **Setup** (the cards and their cables). **Stop** ends it cleanly.
-5. The data: a folder for every run in the raw data folder, `run#####/dat/run#####_file####_DATE_TIME.dat` (a new file every 2 GiB, each with its `.conf`), and after the run `run#####/root/` with a `.root` for every `.dat` (and `_events.root`, every card per trigger, when **Build events** is on). Open them on the Run page (**Source: File**) or in **Tools**.
+5. The data: a folder for every run in the raw data folder, `run#####/dat/run#####_file####_DATE_TIME.dat` (a new file every 2 GiB, each with its `.conf`), and, only when **Convert to ROOT after the run** is on (off by default), `run#####/root/` with a `.root` for every `.dat` after the run (and `_events.root`, every card per trigger, when **Build events** is on). Open them on the Run page (**Source: File**) or in **Tools**.
 
 **Without the cards:** Settings → *simulator* on → Save settings: runs then use simulated cards, and their data stay in the run folder.
 
@@ -55,7 +55,7 @@ Every control in detail: [src/xiaolab_daq_gui/web/README.md](src/xiaolab_daq_gui
 
 | What | Where |
 |---|---|
-| The data | the raw data folder of the configuration, a folder per run: `run#####/dat/` with `NAME.dat` and `NAME.conf` (the run's exact configuration and note), `run#####/root/` with `NAME.root` and `NAME_events.root` (setting *a folder for every run* off: all side by side in the raw data folder) |
+| The data | the raw data folder of the configuration, a folder per run: `run#####/dat/` with `NAME.dat` and `NAME.conf` (the run's exact configuration and note), `run#####/root/` with `NAME.root` and `NAME_events.root` when they were made (after the run when **Convert to ROOT after the run** or **Build events** is on, or from Tools); with the setting *a folder for every run* off, all side by side in the raw data folder |
 | Run records | `<save folder>/<date>_<time>/`: `testdaq.conf`, `testdaq.log`, `run.json` (default save folder `~/XIAOLAB_DAQ_runs` of the service account) |
 | Simulator data | inside the run folder (`raw/`), never in a real raw data folder |
 | Your outputs from the Tools page | `<save folder>/users/<your name>/` |
