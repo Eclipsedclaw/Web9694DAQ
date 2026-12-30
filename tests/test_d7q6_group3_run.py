@@ -247,5 +247,25 @@ class StopAfterThisRunTests(unittest.TestCase):
         self.assertEqual([r["phase"] for r in seq.view()["runs"]], ["finished"])
 
 
+# ---- C6 ----
+class KilledRunErrorsTests(unittest.IsolatedAsyncioTestCase):
+    """C6: a run ended by a signal (Kill) or whose end no server saw also got "testDAQ ended with exit code 1", which
+    contradicts the reason given next to it."""
+
+    async def test_one_reason(self):
+        root = folder("c6")
+        rm = runs_module.RunManager(station(root))
+        a = make_run(rm, root, "killed", ["t 20 s  bandwidth 1.0 MB/s  nEvtTot 10"], killed_by="operator")
+        await rm._finish(a, -9)
+        self.assertEqual((run_json(a)["exit_code"], run_json(a)["errors"]), (-9, ["testDAQ was ended by signal 9 (Kill)"]))
+        a = make_run(rm, root, "unknown", ["t 20 s  bandwidth 1.0 MB/s  nEvtTot 10"])
+        await rm._finish(a, runs_module.UNKNOWN_EXIT)
+        self.assertEqual((run_json(a)["exit_code"], run_json(a)["errors"]),
+                         (None, ["the run ended while the web server was not watching; testDAQ's exit code is unknown"]))
+        a = make_run(rm, root, "failed", ["t 20 s  bandwidth 1.0 MB/s  nEvtTot 10"])
+        await rm._finish(a, 1)                          # an exit code without a reason printed: as before
+        self.assertEqual(run_json(a)["errors"], ["testDAQ ended with exit code 1"])
+
+
 if __name__ == "__main__":
     unittest.main()

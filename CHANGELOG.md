@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.108 (2026-12-31)
+
+- A killed run gives one reason (C6): a killed run gives one reason (the signal), no longer also "exit code 1"
+
 ## v1.0.107 (2026-12-31)
 
 - Stop after this run records the last run (C5): after "Stop after this run", the sequence's list shows how its last run ended (before, it stayed "running")

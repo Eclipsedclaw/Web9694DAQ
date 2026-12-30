@@ -890,12 +890,13 @@ class RunManager:
             pass
         if a.complete:                  # the newest triggers counted too; not with the rest unread, where their
             a.stats.finish()            # waveforms are: those would count as missing
+        errors = a.parser.state.errors      # said before finish(), which then adds no "exit code 1" next to them (C6)
+        if code == UNKNOWN_EXIT:
+            errors.append("the run ended while the web server was not watching; testDAQ's exit code is unknown")
+        elif code < 0:
+            errors.insert(0, f"testDAQ was ended by signal {-code}" + (" (Kill)" if a.killed_by else ""))
         state = a.parser.finish(code if code >= 0 else 1)
         state.exit_code = None if code == UNKNOWN_EXIT else code
-        if code == UNKNOWN_EXIT:
-            state.errors.append("the run ended while the web server was not watching; testDAQ's exit code is unknown")
-        elif code < 0:
-            state.errors.insert(0, f"testDAQ was ended by signal {-code}" + (" (Kill)" if a.killed_by else ""))
         try:                                # fewer waveforms written than testDAQ counted: failed (1.6)
             lost = await asyncio.to_thread(self._missing_waveforms, a, state)
         except Exception as err:            # the run ends all the same
