@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.99 (2026-12-31)
+
+- A sequence fixes its raw folder at its start (B8): a sequence turns a relative raw-data folder into a full path when it starts, so its later steps cannot write elsewhere
+
 ## v1.0.98 (2026-12-31)
 
 - Doubled names refused, unknown names noted (B16): a configuration file that sets a name twice is refused when opened (testDAQ refuses it too); names the page does not know are listed in a note when the file is opened (Save still leaves them out, as before)
