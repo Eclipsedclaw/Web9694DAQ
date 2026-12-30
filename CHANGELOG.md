@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.50 (2026-12-31)
+
+- The Chinese page cannot hang at start (2.8): with Chinese chosen, a page whose Chinese texts do not come starts in English after 10 s, with a short note, instead of staying on the start screen
+
 ## v1.0.49 (2026-12-31)
 
 - Reload after "Skip to the page" (2.7): after the "Skip to the page" link, a reload, a language change or a sign-in shows the page of before (before: an empty page)

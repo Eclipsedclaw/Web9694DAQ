@@ -363,7 +363,9 @@ function start() {
 }
 
 async function boot() {
-  await loadLanguage(store("lang") || "en");
+  if (!(await loadLanguage(store("lang") || "en"))) {         // Chinese chosen, but its texts did not come (2.8, E12)
+    toast(t("Chinese (中文) could not be loaded: the page is in English for now. Load the page again to retry."), "error");
+  }
   let me;
   try {
     me = await get("/api/me");
