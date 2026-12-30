@@ -266,5 +266,23 @@ class BuildScriptTests(unittest.TestCase):
         self.assertEqual((self.installed(), len(self.started()), self.opt()), ("v1.0.0", 3, ["XIAOLAB_DAQ_WEB"]))
 
 
+class BuildDocsTests(unittest.TestCase):
+    """What build.sh's help, README and INSTALL say about building (read only: build.sh is not run)."""
+
+    def test_building_during_a_sequence_said_right(self):
+        """1.1: build.sh's help, README and INSTALL said that building again during a run is safe; true for a single
+        run (testDAQ goes on), not for a sequence. Each says now that build.sh refuses during a sequence (--force)."""
+        lines = read(os.path.join(ROOT, "build.sh")).splitlines()[1:]
+        help_text = "\n".join(lines[:next(k for k, line in enumerate(lines) if not line.startswith("#"))])
+        texts = [p for p in help_text.split("\n#\n") if "KillMode=process" in p]
+        texts += [line for line in read(os.path.join(ROOT, "README.md")).splitlines() if "# every update" in line]
+        texts += [p for p in read(os.path.join(ROOT, "INSTALL.md")).split("\n\n") if p.startswith("3. Every update")]
+        self.assertEqual(len(texts), 3)
+        for text in texts:
+            self.assertNotIn("during a run is safe", text)
+            self.assertIn("sequence", text)
+            self.assertIn("--force", text)
+
+
 if __name__ == "__main__":
     unittest.main()

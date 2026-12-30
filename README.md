@@ -10,7 +10,7 @@ A web page for the 8-card AD9694 readout on $YOUR_SERVER. It edits `testdaq.conf
 cd $YOUR_INSTALL_DIR/XIAOLAB_DAQ_GUI
 ./setup.sh                                          # once, as yourself: the packages and the Python environment
 sudo ./build.sh --service-user $YOUR_USER --admin $YOUR_USER   # the first build: /opt/XIAOLAB_DAQ_WEB + the service
-sudo ./build.sh                                     # every update (a run that is going goes on)
+sudo ./build.sh                                     # every update (a single run going goes on; refused during a run sequence, unless --force)
 ```
 
 Accounts: `sudo -u $YOUR_USER xiaolab-daq-web user add NAME --role operator`. Everything else (the service, the versions, removing it, trying it without the service): [INSTALL.md](INSTALL.md).

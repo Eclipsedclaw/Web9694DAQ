@@ -21,8 +21,10 @@
 #                    if ad9694daqtrigchain is there
 #   --force          build and restart the service even while a run sequence is going (see below)
 #
-# The service restarts the server when it crashes and at boot. A run goes on when the server restarts
-# (KillMode=process: testDAQ is not stopped with the server), so building again during a run is safe.
+# The service restarts the server when it crashes and at boot. A single run goes on when the server restarts
+# (KillMode=process: testDAQ is not stopped with the server), so building again during a single run is safe.
+# Not during a run sequence: an install restarts the server, which must not happen in the middle of a sequence,
+# so build.sh refuses while one is going (wait until it has ended, or end it on the Run page), unless --force.
 # BUILD_INFO in FOLDER records the version and the git commit of this folder (read only: git writes
 # nothing here). The build uses only the packages in wheels/ (setup.sh downloads them from pypi.org),
 # so it needs no network, and it never writes into this folder. Building again makes the new build in
