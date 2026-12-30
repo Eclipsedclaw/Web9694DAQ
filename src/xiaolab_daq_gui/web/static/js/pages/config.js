@@ -548,7 +548,11 @@ export function configPage(root, app) {
     clear(dirty, unsent ? chip(t("not sent to the server: {why}", { why: unsent }), "critical", "alert") : null,
           c.dirty ? chip(t("changed, not saved"), "warning") : null);
     const moved = c.raw_moved;              // the file held a run's own folder as its raw data folder (1.4, B2)
-    clear(warnings, moved ? h("div.notice.warn", icon("alert"), h("span.grow",
+    const failed = c.load_error;            // the file of the settings did not load at start (2.1, 1.7)
+    clear(warnings, failed ? h("div.notice.warn", icon("alert"), h("span.grow",
+      t("When the server started, {path} could not be loaded ({why}): these are the built-in defaults. Open… the configuration of the next runs before starting one.",
+        { path: failed.path, why: failed.why }))) : null,
+    moved ? h("div.notice.warn", icon("alert"), h("span.grow",
       t("The raw data folder in this file, {was}, is the folder of a run: new runs would have been made inside it. It is {now} now (not saved yet).",
         { was: moved.was, now: moved.now }))) : null);
   }

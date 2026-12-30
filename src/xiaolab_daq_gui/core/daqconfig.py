@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import os
 import re
+import stat
 import time
 from dataclasses import dataclass, field
 
@@ -316,9 +317,52 @@ def _config_from_text(text: str) -> tuple[DaqConfig, list[str]]:
     return DaqConfig(g, boards), notes
 
 
+CONFIG_MAX_BYTES = 1 << 20          # a testdaq.conf is a few kB
+SYSTEM_FOLDERS = ("/proc", "/sys")
+
+
+def _config_bytes(path: str) -> bytes:
+    """The bytes of a configuration file, read the one way every configuration file is read (2.1: B1 = D1, D3): a
+    regular file (a named pipe blocked the server), nothing under /proc or /sys (their files show the size 0 or 4096,
+    and /proc/self/pagemap reads on for ever), at most CONFIG_MAX_BYTES whatever size it shows (a .dat chosen by
+    mistake was read whole); else ConfigError. OSError as open() gives it."""
+    real = os.path.realpath(path)
+    if any(real == d or real.startswith(d + os.sep) for d in SYSTEM_FOLDERS):
+        raise ConfigError(f"{path} is a file of the system (/proc, /sys), not a configuration")
+    if not stat.S_ISREG(os.stat(path).st_mode):      # before it is opened: opening a pipe waits for a writer
+        raise ConfigError(f"{path} is not a file")
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):           # replaced meanwhile
+            raise ConfigError(f"{path} is not a file")
+        chunks, size = [], 0
+        while size <= CONFIG_MAX_BYTES and info.st_size <= CONFIG_MAX_BYTES:
+            chunk = os.read(fd, CONFIG_MAX_BYTES + 1 - size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+    finally:
+        os.close(fd)
+    if info.st_size > CONFIG_MAX_BYTES or size > CONFIG_MAX_BYTES:
+        raise ConfigError(f"{path} is too large for a configuration (more than 1 MB)")
+    return b"".join(chunks)
+
+
+def read_config_text(path: str) -> str:
+    """The text of a configuration file (_config_bytes). Text that is not UTF-8 is a ConfigError like any file that is
+    not a configuration: it was a UnicodeDecodeError, which the server did not catch at its start (2.1, B1)."""
+    try:
+        text = _config_bytes(path).decode("utf-8")
+    except UnicodeDecodeError as err:
+        raise ConfigError(f"cannot read {path}: it is not UTF-8 text (byte {err.start + 1}); a testdaq.conf is plain "
+                          "text") from None
+    return text.replace("\r\n", "\n").replace("\r", "\n")      # the line ends as open() gave them
+
+
 def load_config(path: str) -> tuple[DaqConfig, list[str]]:
-    with open(path, encoding="utf-8") as f:
-        return config_from_text(f.read())
+    return config_from_text(read_config_text(path))
 
 
 # ---- writing ----
@@ -382,9 +426,8 @@ def note_from_text(text: str) -> str:
 
 def read_note(path: str) -> str:
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return note_from_text(f.read())
-    except OSError:
+        return note_from_text(_config_bytes(path).decode("utf-8", errors="replace"))     # the one reader (2.1)
+    except (OSError, ConfigError):
         return ""
 
 

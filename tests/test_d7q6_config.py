@@ -3,12 +3,18 @@ items 1.3, 1.4, 1.7, 1.9, 2.1 and 2.6; the reviewer's IDs B1-B5, B15, D1, D3 in 
 code before its fix."""
 
 import os
+import shutil
+import threading
 import unittest
+from dataclasses import asdict
 
-from xiaolab_daq_gui.core.daqconfig import check_config
+from xiaolab_daq_gui.core.daqconfig import ConfigError, check_config, config_to_text, load_config, save_config
+from xiaolab_daq_gui.web.settings import ServerSettings, load_settings, save_settings
 from xiaolab_daq_gui.web.station import default_config
 from tests.test_core import LAB_CONF
-from tests.test_web import CHANGE, STATIC, WebTestCase
+from tests.test_web import CHANGE, STATIC, TMP, WebTestCase
+
+GBK = "# 数据 源\n".encode("gbk")              # a note in GBK: not UTF-8 (0xCA 0xFD cannot start a UTF-8 letter)
 
 
 def page_script(name: str) -> str:
@@ -137,6 +143,141 @@ class RunFolderConfTests(WebTestCase):
         self.assertEqual(r.status, 409, await r.text())
         self.assertIn("rawdataFileDir", await r.text())
         self.assertEqual(os.listdir(dat), [os.path.basename(conf)])              # nothing made inside the run
+
+
+def in_time(test, fn, *args):
+    """fn(*args) in a thread, at most 5 s; what it returned or raised. A read of a named pipe that waits for a writer
+    is let go (a writer opens and closes it) and the test fails."""
+    out = []
+
+    def run():
+        try:
+            out.append(("returned", fn(*args)))
+        except Exception as err:
+            out.append(("raised", err))
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    th.join(5)
+    if th.is_alive():
+        for path in args:
+            if isinstance(path, str) and os.path.exists(path) and not os.path.isfile(path):
+                os.close(os.open(path, os.O_RDWR | os.O_NONBLOCK))
+        th.join(5)
+        test.fail(f"{fn.__name__}{args} took more than 5 s")
+    return out[0]
+
+
+class ReaderTests(unittest.TestCase):
+    """2.1 (B1 = D1, D3): one reader for every configuration file: at most 1 MB, regular files only, nothing under /proc
+    or /sys, and text that is not UTF-8 a ConfigError like any other file that is not a configuration."""
+
+    def setUp(self):
+        self.dir = os.path.abspath(os.path.join(TMP, "d7q6_reader"))
+        shutil.rmtree(self.dir, ignore_errors=True)
+        os.makedirs(self.dir)
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def test_2_1_one_bounded_reader(self):
+        gbk = os.path.join(self.dir, "gbk.conf")
+        with open(gbk, "wb") as f:
+            f.write(GBK + config_to_text(default_config()).encode())
+        with self.assertRaises(ConfigError) as caught:          # a UnicodeDecodeError, not caught at the start (B1)
+            load_config(gbk)
+        self.assertIn("UTF-8", str(caught.exception))
+        big = os.path.join(self.dir, "big.conf")                 # e.g. a .dat chosen by mistake: it was read whole
+        with open(big, "w") as f:
+            f.write("#" * (2 << 20))
+        self.assertIn("too large", str(in_time(self, load_config, big)[1]))
+        fifo = os.path.join(self.dir, "pipe.conf")               # a named pipe: open() waited for a writer for ever
+        os.mkfifo(fifo)
+        self.assertIsInstance(in_time(self, load_config, fifo)[1], ConfigError)
+        for system in ("/proc/self/status", "/proc/self/pagemap", "/sys/kernel/uevent_seqnum"):
+            if os.path.exists(system):                           # size 0 or 4096 shown; pagemap reads on for ever
+                how, got = in_time(self, load_config, system)
+                self.assertEqual(how, "raised", system)
+                self.assertIn("(/proc, /sys)", str(got), system)
+        good = os.path.join(self.dir, "good.conf")               # a configuration still reads as before
+        save_config(default_config(), good, note="源 at 10 cm")
+        with open(good, "rb") as f:
+            text = f.read()
+        with open(good, "wb") as f:
+            f.write(text.replace(b"\n", b"\r\n"))                # line ends of another computer
+        self.assertEqual(load_config(good)[0], default_config())
+
+
+class StartFileTests(WebTestCase):
+    """2.1 + 1.7 (B1 = D1, B5): the setting "testdaq.conf loaded at start" (Settings) was saved first and its file
+    loaded quietly: a file in another encoding then made the server fail at every start; "~/x.conf", a relative path
+    or a file that does not load left the built-in defaults (8 boards, the .dat file not written) after a restart."""
+
+    async def put_settings(self, changes):
+        r = await self.client.put("/api/settings", json={"changes": changes}, headers=CHANGE)
+        return r.status, await r.text()
+
+    def write(self, name, data: bytes):
+        path = os.path.join(self.root, name)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def home_conf(self, runtime):
+        """A configuration in the home folder of the service (in the tests: in .test_tmp)."""
+        path = os.path.join(os.path.expanduser("~"), "d7q6_start.conf")
+        cfg = default_config()
+        cfg.global_config.daqruntime = runtime
+        save_config(cfg, path)
+        self.addCleanup(os.remove, path)
+        return path
+
+    async def test_2_1_setting_checked_before_saved(self):
+        await self.login("oper1")
+        gbk = self.write("gbk.conf", GBK + config_to_text(default_config()).encode())
+        status, text = await self.put_settings({"config_file": gbk})
+        self.assertEqual(status, 400, text)
+        self.assertEqual((self.station.settings.config_file, load_settings().config_file), (self.conf, self.conf))
+        big = self.write("big.conf", b"#" * (2 << 20))
+        for bad in ("test.conf", "", os.path.join(self.root, "nothing.conf"), big, "/proc/self/status",
+                    os.path.join(self.root, "raw")):
+            status, text = await self.put_settings({"config_file": bad})
+            self.assertEqual(status, 400, (bad, text))
+            self.assertIn("not saved", text, bad)
+        self.assertEqual((self.station.settings.config_file, load_settings().config_file), (self.conf, self.conf))
+        fifo =os.path.join(self.root, "pipe.conf")               # refused at once: it blocked the whole server
+        os.mkfifo(fifo)
+        status, _ = await self.put_settings({"config_file": fifo})
+        self.assertEqual(status, 400)
+        home = self.home_conf(77)                                 # "~/": expanded, loaded, kept as the full path
+        status, text = await self.put_settings({"config_file": "~/d7q6_start.conf"})
+        self.assertEqual(status, 200, text)
+        self.assertEqual((load_settings().config_file, self.station.cfg_path), (home, home))
+        self.assertEqual(self.station.cfg.global_config.daqruntime, 77)
+
+    async def test_2_1_start_with_a_bad_file(self):
+        gbk = self.write("gbk.conf", GBK + config_to_text(default_config()).encode())
+        save_settings(ServerSettings(**{**asdict(self.station.settings), "config_file": gbk}))   # as saved before
+        await self.client.close()
+        self.client = await self.start_server()                   # it failed at every start (UnicodeDecodeError)
+        c = await (await self.client.get("/api/config")).json()
+        self.assertEqual((c["path"], c["config"]["global"]["writeRawFile"]), ("", 0))        # the built-in defaults
+        self.assertEqual(c["load_error"]["path"], gbk)                                       # and the page says why
+        self.assertIn("UTF-8", c["load_error"]["why"])
+        self.assertTrue([a for a in self.station.activity_log if a["action"].startswith("could not load the configuration")])
+        home = self.home_conf(66)                                 # "~/" saved by an older version: loaded now (1.7)
+        save_settings(ServerSettings(**{**asdict(self.station.settings), "config_file": "~/d7q6_start.conf"}))
+        await self.client.close()
+        self.client = await self.start_server()
+        c = await (await self.client.get("/api/config")).json()
+        self.assertEqual((c["path"], c["config"]["global"]["daqruntime"], c["load_error"]), (home, 66, None))
+
+    async def test_2_1_open_system_files(self):
+        """D3: a file under /proc shows the size 0, so Open…'s 1 MB check passed it, and /proc/self/pagemap was read on
+        for ever in the server's event loop."""
+        await self.login("oper1")
+        for path in ("/proc/self/status", "/proc/self/pagemap"):
+            r = await self.client.post("/api/config/open", json={"path": path}, headers=CHANGE)
+            self.assertEqual(r.status, 400, path)
+            self.assertIn("(/proc, /sys)", (await r.json())["error"], path)
+        self.assertEqual(self.station.cfg_path, self.conf)
 
 
 if __name__ == "__main__":

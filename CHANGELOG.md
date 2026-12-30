@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.44 (2026-12-31)
+
+- Unreadable configuration files (2.1, 1.7): a configuration file that cannot be read is refused with a plain message; "testdaq.conf loaded at start" is checked before it is saved and now also works with ~/ or a relative path; a failed load at start shows a note instead of stopping the server at every restart
+
 ## v1.0.43 (2026-12-31)
 
 - A run's own .conf opened as configuration (1.4): opening a run's own NAME.conf or testdaq.conf takes the raw data folder above that run, with a note, and the Check refuses a raw data folder inside a run folder (before, the new runs were made inside the old run's folder)

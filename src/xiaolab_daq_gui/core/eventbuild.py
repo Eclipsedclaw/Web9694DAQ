@@ -116,11 +116,10 @@ def start_mode(config: str | None) -> tuple[int | None, int | None, str]:
     is not there or cannot be read)."""
     if not config or not os.path.isfile(config):
         return None, None, ""
-    from xiaolab_daq_gui.core.daqconfig import ConfigError, load_config
+    from xiaolab_daq_gui.core.daqconfig import ConfigError, config_from_text, read_config_text
     try:
-        cfg, _ = load_config(config)
-        with open(config, encoding="utf-8", errors="replace") as f:
-            text = f.read()
+        text = read_config_text(config)         # the one reader of configuration files, read once (2.1)
+        cfg, _ = config_from_text(text)
     except (OSError, ConfigError, ValueError, TypeError, OverflowError, RecursionError):
         return None, None, ""
     return cfg.global_config.ctrlmode, cfg.global_config.trigmode, text
