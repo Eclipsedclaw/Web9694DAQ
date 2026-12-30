@@ -27,7 +27,7 @@ from xiaolab_daq_gui.core.rootfile import RootFormatError
 from xiaolab_daq_gui.web.accounts import NAME, SESSION_MAX_S, AccountError, rank
 from xiaolab_daq_gui.web.converter import ConvertError
 from xiaolab_daq_gui.web.files import EXPORT_MAX_EVENTS, FileAccessError, browse
-from xiaolab_daq_gui.web.runs import RunError
+from xiaolab_daq_gui.web.runs import NotConfirmed, RunError
 from xiaolab_daq_gui.web.station import Station
 from xiaolab_daq_gui.web.tools import ToolError, user_folder
 
@@ -421,12 +421,29 @@ async def run_preview(request):
     return request.app["station"].runs.preview()
 
 
+def no_data_ok(data: dict) -> bool:
+    """Whether the page asked if a start that keeps no data ("Write the .dat file" off) is meant (K1)."""
+    ok = data.get("display_only_ok", False)
+    if not isinstance(ok, bool):
+        raise ValueError("display_only_ok is true or false")
+    return ok
+
+
+def ask_no_data(err: NotConfirmed) -> web.Response:
+    """409 that tells the page to ask about a start that keeps no data, then to send it again (K1)."""
+    return web.json_response({"error": str(err), "ask": "display_only"}, status=409)
+
+
 @api("operator")
 async def run_start(request):
     st: Station = request.app["station"]
     data = await body(request) if request.can_read_body else {}
     note = data.get("note")
-    return {"run_dir": st.runs.start(request["user"], note if isinstance(note, str) else None)}
+    try:
+        return {"run_dir": st.runs.start(request["user"], note if isinstance(note, str) else None,
+                                         display_only_ok=no_data_ok(data))}
+    except NotConfirmed as err:
+        return ask_no_data(err)
 
 
 @api("operator")
@@ -473,7 +490,11 @@ async def sequence_plan(request):
 @api("operator")
 async def sequence_start(request):
     st: Station = request.app["station"]
-    return {"sequence": st.sequence.start(request["user"], await body(request))}
+    data = await body(request)
+    try:
+        return {"sequence": st.sequence.start(request["user"], data, display_only_ok=no_data_ok(data))}
+    except NotConfirmed as err:
+        return ask_no_data(err)
 
 
 @api("operator")

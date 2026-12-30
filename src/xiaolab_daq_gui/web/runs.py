@@ -58,6 +58,7 @@ from xiaolab_daq_gui.web.settings import PROJECT, write_atomic
 KILL_AFTER_S = 15           # Kill is offered when testDAQ has not ended this long after Stop
 LOG_LINES = 20000           # the newest lines of testDAQ's output that a page gets when it opens
 UNKNOWN_EXIT = -1000        # the wrapper ended without writing testDAQ's exit code
+NO_DATA = '"Write the .dat file" is off: {what}; send display_only_ok: true to start it all the same'
 
 
 class RunError(RuntimeError):
@@ -66,6 +67,12 @@ class RunError(RuntimeError):
 
 class TestdaqBusy(RunError):
     """A testDAQ that this server did not start is running (a run sequence waits for it to end)."""
+
+
+class NotConfirmed(RunError):
+    """A start that keeps no data ("Write the .dat file" off, not the simulator) without the request saying that this
+    was asked (display_only_ok): on 12-28 a sequence started so, and for minutes nobody saw that it recorded nothing
+    (K1)."""
 
 
 @dataclass
@@ -289,10 +296,11 @@ class RunManager:
 
     def start(self, user: str, note: str | None = None, cfg: DaqConfig | None = None, note_suffix: str = "",
               extra: dict | None = None, simulator: bool | None = None, simulator_options: str | None = None,
-              from_sequence: bool = False) -> str:
+              from_sequence: bool = False, display_only_ok: bool = False) -> str:
         """Start a run; note: the note for it (and for the next runs), as edited in the Start question.
         A run sequence passes its run's configuration, the line for the note, its entry for run.json and the
-        simulator setting the sequence started with."""
+        simulator setting the sequence started with (its start asked about the .dat file for all its runs).
+        display_only_ok: the page asked whether a run that keeps no data is meant (K1)."""
         st, s = self.station, self.station.settings
         p = self.preview(cfg, simulator)
         if p["sequence"] and not from_sequence:
@@ -305,6 +313,8 @@ class RunManager:
         if p["others"]:
             raise TestdaqBusy("testDAQ is running already (pid " + ", ".join(str(o["pid"]) for o in p["others"]) + ")")
         sim = p["simulator"]
+        if p["display_only"] and not sim and not (display_only_ok or from_sequence):
+            raise NotConfirmed(NO_DATA.format(what="this run would keep no data, it would only be shown live"))
         options = s.simulator_options if simulator_options is None else simulator_options
         if not sim and not os.access(s.testdaq, os.X_OK):
             raise RunError(f"testDAQ not found or not executable: {s.testdaq}")

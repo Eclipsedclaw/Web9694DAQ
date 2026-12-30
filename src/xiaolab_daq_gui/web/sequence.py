@@ -29,7 +29,7 @@ import time
 from xiaolab_daq_gui import __version__
 from xiaolab_daq_gui.core.daqconfig import (GLOBAL_SPECS, ConfigError, DaqConfig, check_config, config_from_text,
                                             config_to_text)
-from xiaolab_daq_gui.web.runs import RunError, TestdaqBusy
+from xiaolab_daq_gui.web.runs import NO_DATA, NotConfirmed, RunError, TestdaqBusy
 from xiaolab_daq_gui.web.settings import write_atomic
 
 PAUSE_S = 3.0               # between two runs
@@ -190,7 +190,8 @@ class SequenceManager:
         return labels, cfgs, parts
 
     # ---- going ----
-    def start(self, user: str, spec: dict) -> dict:
+    def start(self, user: str, spec: dict, display_only_ok: bool = False) -> dict:
+        """display_only_ok: the page asked whether runs that keep no data are meant (K1); asked once for all of them."""
         st = self.station
         if self.running():
             raise RunError("a sequence is going already")
@@ -200,6 +201,9 @@ class SequenceManager:
         base = self.base(spec)
         labels, cfgs, parts = self.plan(spec, base)
         s = st.settings
+        if not base.global_config.writeRawFile and not s.use_simulator and not display_only_ok:
+            raise NotConfirmed(NO_DATA.format(what="the runs of this sequence would keep no data, they would only be "
+                                                   "shown live"))
         self.seq = {"id": time.strftime("%Y%m%d_%H%M%S"), "by": user or "?", "started": time.time(), "spec": spec,
                     "labels": labels, "steps": parts, "index": 0, "state": "running", "runs": [], "message": "",
                     "simulator": s.use_simulator, "simulator_options": s.simulator_options,

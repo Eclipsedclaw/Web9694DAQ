@@ -5,9 +5,11 @@ Start. One test (or more) for each item, failing on v1.0.41: 1.1 with the resume
 import asyncio
 import json
 import os
+import sys
 import time
 
 from tests.test_web import CHANGE, WebTestCase, load_config, read_note
+from xiaolab_daq_gui.web import runs as runs_module
 from xiaolab_daq_gui.web import sequence as sequence_module
 
 
@@ -34,10 +36,30 @@ class SeqTestCase(WebTestCase):
         self.client = await self.start_server()
         await self.login("oper1")
 
+    async def hardware(self, script='exec "$PY" -m xiaolab_daq_gui.testing.fake_testdaq "$@"'):
+        """Runs without the simulator: testDAQ is a script (by default the fake testDAQ behind it); a testDAQ of the
+        lab running on this computer is not seen. Signs in as admin1 (the settings)."""
+        path = os.path.join(self.root, "testdaq.sh")
+        with open(path, "w") as f:
+            f.write(f"#!/bin/sh\nPY='{sys.executable}'\n{script}\n")
+        os.chmod(path, 0o755)
+        await self.login("admin1")
+        r = await self.client.put("/api/settings", json={"changes": {"use_simulator": False, "testdaq": path}},
+                                  headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        self.addCleanup(setattr, runs_module, "running_programs", runs_module.running_programs)
+        runs_module.running_programs = lambda names: []
+
     async def wait_running(self, what="the run"):
         async def running():
             return (await self.run_state()).get("phase") == "running"
         await self.wait(running, 30, what)
+
+    async def wait_ended(self, timeout_s=60):
+        async def ended():
+            return not (await self.run_state())["active"]
+        await self.wait(ended, timeout_s, "the end of the run")
+        return (await self.run_state())["last"]
 
     async def wait_seq(self, state, timeout_s):
         async def there():
@@ -191,3 +213,38 @@ class ResumeTests(SeqTestCase):
         await asyncio.sleep(1)
         self.assertFalse((await self.run_state())["active"])
         self.assertEqual(len(seq["runs"]), 1)
+
+
+class NoDataConfirmTests(SeqTestCase):
+    """K1: with "Write the .dat file" off a run of the hardware keeps no data, it is only shown live; on 12-28 a
+    sequence started so ran unnoticed. The server starts such a run or sequence only when the request says that it
+    was asked (display_only_ok), and the page asks first. The simulator keeps no real data either way: not asked."""
+
+    async def test_asked_first(self):
+        await self.hardware()
+        self.station.cfg.global_config.writeRawFile = 0
+        repeat = {"kind": "repeat", "count": 1, "duration_s": 2}
+        for path, data in (("/api/run/start", {}), ("/api/sequence/start", repeat)):
+            status, body = await self.post(path, data)
+            self.assertEqual((status, body.get("ask")), (409, "display_only"), body)
+            self.assertIn("Write the .dat file", body["error"])
+        self.assertIsNone(await self.seq())
+        self.assertFalse((await self.run_state())["active"])
+        runs = self.station.settings.runs_folder()
+        self.assertFalse(os.path.isdir(runs) and os.listdir(runs))               # nothing was started
+        status, body = await self.post("/api/sequence/start", {**repeat, "display_only_ok": True})
+        self.assertEqual(status, 200, body)
+        self.assertEqual([r["phase"] for r in (await self.wait_seq("finished", 60))["runs"]], ["finished"])
+        status, body = await self.post("/api/run/start", {"display_only_ok": True})
+        self.assertEqual(status, 200, body)
+        self.assertEqual((await self.wait_ended())["phase"], "finished")
+        self.station.cfg.global_config.writeRawFile = 1                         # writing on: no question
+        status, body = await self.post("/api/run/start")
+        self.assertEqual(status, 200, body)
+        self.assertTrue((await self.wait_ended())["data_files"])
+        r = await self.client.put("/api/settings", json={"changes": {"use_simulator": True}}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        self.station.cfg.global_config.writeRawFile = 0                         # the simulator: no question
+        status, body = await self.post("/api/run/start")
+        self.assertEqual(status, 200, body)
+        await self.wait_ended()
