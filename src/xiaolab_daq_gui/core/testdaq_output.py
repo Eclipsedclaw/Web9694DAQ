@@ -38,7 +38,9 @@ PATTERNS = {
     "no_first_trigger": re.compile(r"^not yet received first ext trigger"),
     "stop_before_trigger": re.compile(r"^stop requested before the first trigger"),
     "trigger_mode": re.compile(r"^trgmode (?P<mode>\d+)"),
-    "data_file": re.compile(r"^data file (?P<path>.+?)\s*$"),
+    # the name ends with the .dat of its last part: the board library's own output (debugLevel 4 and more, a thread per
+    # board, not under testDAQ's lock) can come right after it, before the line's end (A4); no .dat: the whole rest
+    "data_file": re.compile(r"^data file (?P<path>.+?\.dat(?=[^/]*$)|.+?(?=\s*$))"),
     # testDAQ ends the run (exit code 1) after these; they come while it runs, where error-like lines are not kept (A3)
     "file_error": re.compile(r"^error: cannot open data file "),
     "wrong_event_size": re.compile(r"^wrong eventSize"),

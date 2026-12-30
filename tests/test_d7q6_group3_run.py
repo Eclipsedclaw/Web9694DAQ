@@ -142,5 +142,21 @@ class FatalLinesTests(unittest.TestCase):
         self.assertEqual(s.errors, ["testDAQ ended with exit code 1"])
 
 
+# ---- A4 ----
+class GluedDataFileLineTests(unittest.TestCase):
+    """A4: with debugLevel 4 and more and one reading thread per board, the board library's own output (not under
+    testDAQ's lock) can come between testDAQ's "data file" line and its line end; the whole rest of the line was taken
+    as the file's name, and that part was never followed."""
+
+    def test_name_ends_with_its_dat(self):
+        name = "/raw/run00473/dat/run00473_file0002_20261230_120044.dat"
+        lines = [f"data file {name}65536 bytes received from board ",            # the library's text after it
+                 "data file /HDD/x.data/raw/run00001_file0000_20261231_050000.dat",  # ".dat" in a folder's name
+                 "data file /x/run00008_file0000_a.dat  ",                         # blanks at the end
+                 "data file ./raw/notes"]                                          # no .dat: as before, all of it
+        self.assertEqual(parse(lines).data_files, [name, "/HDD/x.data/raw/run00001_file0000_20261231_050000.dat",
+                                                   "/x/run00008_file0000_a.dat", "./raw/notes"])
+
+
 if __name__ == "__main__":
     unittest.main()
