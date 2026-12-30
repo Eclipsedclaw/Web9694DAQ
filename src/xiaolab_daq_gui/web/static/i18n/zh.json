@@ -371,6 +371,8 @@
  "The server settings changed here have not been saved. Discard them?": "这里修改的服务器设置还没有保存。要放弃吗？",
  "The server was updated to v{v}: loading the page again": "服务器已更新到 v{v}：正在重新加载页面",
  "The server was updated to v{v}: the page was loaded again with it": "服务器已更新到 v{v}：页面已随之重新加载",
+ "The settings changed after the Start question opened: press Start run again to see them.": "开始确认框打开后设置已被更改：请再次点击“开始运行”查看新的设置。",
+ "The settings changed after this window opened: open Sequence… again to see them.": "此窗口打开后设置已被更改：请重新打开“序列…”查看新的设置。",
  "The threshold must be a whole number from {lo} to {hi}": "阈值必须是 {lo} 到 {hi} 之间的整数",
  "The two new passwords differ": "两次输入的新密码不一致",
  "The whole time window of every channel again": "重新显示每个通道的整个时间窗口",

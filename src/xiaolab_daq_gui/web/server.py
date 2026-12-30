@@ -417,7 +417,9 @@ async def events(request: web.Request):
 # ---- the run ----
 @api("operator")
 async def run_preview(request):
-    return request.app["station"].runs.preview()
+    """The Start question; config_version: the version of the configuration it shows, sent back with Start (1.15)."""
+    st: Station = request.app["station"]
+    return {**st.runs.preview(), "config_version": st.cfg_version}
 
 
 def no_data_ok(data: dict) -> bool:
@@ -437,6 +439,9 @@ def ask_no_data(err: NotConfirmed) -> web.Response:
 async def run_start(request):
     st: Station = request.app["station"]
     data = await body(request) if request.can_read_body else {}
+    refused = conflict(st, data)        # the settings changed since the Start question showed them (1.15, C4)
+    if refused is not None:
+        return refused
     note = data.get("note")
     try:
         return {"run_dir": st.runs.start(request["user"], note if isinstance(note, str) else None,
@@ -490,6 +495,9 @@ async def sequence_plan(request):
 async def sequence_start(request):
     st: Station = request.app["station"]
     data = await body(request)
+    refused = conflict(st, data)        # the settings changed since the window of the sequence opened (1.15, C4)
+    if refused is not None:
+        return refused
     try:
         return {"sequence": st.sequence.start(request["user"], data, display_only_ok=no_data_ok(data))}
     except NotConfirmed as err:

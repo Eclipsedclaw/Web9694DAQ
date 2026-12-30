@@ -248,3 +248,37 @@ class NoDataConfirmTests(SeqTestCase):
         status, body = await self.post("/api/run/start")
         self.assertEqual(status, 200, body)
         await self.wait_ended()
+
+
+class StaleStartTests(SeqTestCase):
+    """1.15 (C4): Start and the start of a sequence send the version of the configuration their question showed (base);
+    a change made in between (another operator turned writing off, or changed the run time) is refused with 409, and
+    the page says that the settings changed. Without base (scripts) a start takes the settings as they are."""
+
+    async def test_refused_after_a_change(self):
+        await self.login("oper1")
+        shown = await (await self.client.get("/api/config")).json()
+        config = shown["config"]
+        config["global"]["daqruntime"] = 3                                      # another operator, meanwhile
+        r = await self.client.put("/api/config", json={"config": config, "base": shown["version"]}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        now = (await r.json())["version"]
+        repeat = {"kind": "repeat", "count": 1, "duration_s": 2}
+        for path, data in (("/api/run/start", {}), ("/api/sequence/start", repeat)):
+            status, body = await self.post(path, {**data, "base": shown["version"]})
+            self.assertEqual((status, body.get("conflict")), (409, True), body)
+        self.assertFalse((await self.run_state())["active"])
+        self.assertIsNone(await self.seq())
+        p = await (await self.client.get("/api/run/preview")).json()
+        self.assertEqual((p["config_version"], p["runtime"]), (now, 3))
+        status, body = await self.post("/api/run/start", {"base": now, "note": "a note"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual((await self.wait_ended())["phase"], "finished")
+        now = (await (await self.client.get("/api/config")).json())["version"]     # the start set the note
+        status, body = await self.post("/api/sequence/start", {**repeat, "base": now})
+        self.assertEqual(status, 200, body)
+        await self.wait_seq("finished", 60)
+        for bad in ("1", True, 1.5):
+            status, body = await self.post("/api/run/start", {"base": bad})
+            self.assertEqual(status, 400, body)
+        self.assertFalse((await self.run_state())["active"])

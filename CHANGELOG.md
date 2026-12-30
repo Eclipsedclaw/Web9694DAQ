@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.60 (2026-12-31)
+
+- Start uses the settings its question showed (1.15): Start and the start of a sequence run only the settings their question showed; when someone changed them meanwhile, the page says so and nothing starts
+
 ## v1.0.59 (2026-12-31)
 
 - Asks before runs that keep no data (K1): before a run or a run sequence starts with "Write the .dat file" off, the page asks whether runs that keep no data are meant (on 12-28 a sequence started so, and for minutes nobody saw that it recorded nothing); the server refuses such a start without that answer
