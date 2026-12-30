@@ -267,5 +267,34 @@ class KilledRunErrorsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run_json(a)["errors"], ["testDAQ ended with exit code 1"])
 
 
+# ---- C9 ----
+class StoppedRunRecordTests(unittest.IsolatedAsyncioTestCase):
+    """C9: a stopped run's end line in NAME.conf did not say it was stopped (daqruntime 1800 next to 208 s); run.json's
+    "ended" was when the live view's reading ended (up to finish_read_s later), and testDAQ's run time was not kept."""
+
+    async def test_stopped_run(self):
+        root = folder("c9")
+        rm = runs_module.RunManager(station(root))
+        a = make_run(rm, root, "stopped", ["t 2 s  bandwidth 1.0 MB/s  nEvtTot 4", "stop requested at t 205 s, ending "
+                                           "the run", "t 205 s  bandwidth 1.0 MB/s  nEvtTot 10", "closing file ",
+                                           "daq run time 205 evtTime_max 204.9 sec "], records=10)
+        a.stop_sent_at, a.stopped_by = time.time() - 40, "operator"
+        with open(a.path("testdaq.exit"), "w") as f:     # the wrapper wrote it when testDAQ ended,
+            f.write("0\n")
+        ended = time.time() - 30                         # 30 s before the end of the reading
+        os.utime(a.path("testdaq.exit"), (ended, ended))
+        await rm._finish(a, 0)
+        s = run_json(a)
+        self.assertEqual((s["phase"], s["ended"], s.get("run_time_s")),
+                         ("finished", time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ended)), 205))
+        with open(s["config_files"][0], encoding="utf-8") as f:
+            self.assertIn(f"# ended {s['ended']}: finished, stopped by operator after 205 s of 1800 s, 10 waveforms in "
+                          "the run's data files", f.read())
+        a = make_run(rm, root, "whole", ["t 1800 s  bandwidth 1.0 MB/s  nEvtTot 0", "daq run time 1800 evtTime_max 0 "
+                                         "sec "])          # a run of its whole run time: its line as before
+        await rm._finish(a, 0)
+        self.assertEqual(run_json(a)["run_time_s"], 1800)
+
+
 if __name__ == "__main__":
     unittest.main()

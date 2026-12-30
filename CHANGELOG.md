@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.109 (2026-12-31)
+
+- A stopped run's record says so (C9): a stopped run's NAME.conf end line says "stopped by NAME after T s of D s"; run.json's "ended" is when testDAQ ended, and run.json gets run_time_s, testDAQ's own measured run time
+
 ## v1.0.108 (2026-12-31)
 
 - A killed run gives one reason (C6): a killed run gives one reason (the signal), no longer also "exit code 1"
