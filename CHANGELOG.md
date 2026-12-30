@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.49 (2026-12-31)
+
+- Reload after "Skip to the page" (2.7): after the "Skip to the page" link, a reload, a language change or a sign-in shows the page of before (before: an empty page)
+
 ## v1.0.48 (2026-12-31)
 
 - A sign-in name cannot be locked out (2.3): the right password signs in at the first try after a name's wait; wrong tries are no longer held, so nobody can keep a name locked
