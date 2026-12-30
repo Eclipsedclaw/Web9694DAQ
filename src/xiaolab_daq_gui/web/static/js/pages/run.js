@@ -474,7 +474,7 @@ export function runPage(root, app) {
     const resumed = on && Array.isArray(seq.resumed) && seq.resumed.length ? resumedText(seq.resumed[seq.resumed.length - 1]) : "";
     const what = (!on ? (seq.state === "finished" && done === seq.count ? t("all {n} runs finished", { n: seq.count })
                          : `${seqState(seq.state)} · ${t("{d} of {n} runs finished", { d: done, n: seq.count })}`)
-      : seq.message ? `${t("run {k} of {n} · {step}", { k: k + 1, n: seq.count, step })} · ${/^waiting/.test(seq.message) ? t("waiting: testDAQ is still running") : seq.message}`
+      : seq.message ? `${t("run {k} of {n} · {step}", { k: k + 1, n: seq.count, step })} · ${seqMessage(seq.message)}`
       : seq.next_at ? t("run {k} of {n} starts in a moment · {step}", { k: k + 1, n: seq.count, step })
       : t("run {k} of {n} · {step}", { k: k + 1, n: seq.count, step })) + (resumed ? ` · ${resumed}` : "");
     const key = JSON.stringify([on, problem, what, app.can("control")]);
@@ -485,6 +485,13 @@ export function runPage(root, app) {
                                                           title: t("The run going finishes; no further runs start (Stop ends the run too)") }, t("Stop after this run")) : null);
     seqLine.classList.toggle("ended", !on && !problem);
     seqLine.classList.toggle("warn", problem);
+  }
+
+  // why the next run of a sequence waits, as sequence.py writes it, in the page's language
+  function seqMessage(text) {
+    if (/^waiting/.test(text)) return t("waiting: testDAQ is still running");
+    const m = /^retrying (\d+) of (\d+) in (\d+) s: ([\s\S]*)$/.exec(text);         // a file-system error (1.11)
+    return m ? t("could not start, trying again in {s} s ({k} of {n}): {why}", { s: m[3], k: m[1], n: m[2], why: m[4] }) : text;
   }
 
   // the server's "resumed after a server restart at TIME" in the page's language

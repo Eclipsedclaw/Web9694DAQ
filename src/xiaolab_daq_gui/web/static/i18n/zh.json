@@ -481,6 +481,7 @@
  "converting · {p} %": "转换中 · {p} %",
  "could not follow the run of the server before": "无法继续跟踪上一个服务器的运行",
  "could not read the last run's record": "无法读取上一次运行的记录",
+ "could not start, trying again in {s} s ({k} of {n}): {why}": "无法开始，{s} 秒后重试（第 {k} 次，共 {n} 次）：{why}",
  "could not write the run's record": "无法写入运行记录",
  "counters incomplete: {p} % of the data read": "计数不完整：只读取了 {p} % 的数据",
  "counters refresh (ms); plots once a second": "计数刷新间隔 (ms)；图每秒刷新一次",

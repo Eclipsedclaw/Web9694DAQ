@@ -10,8 +10,9 @@ Each run is an ordinary run of a copy of the configuration with the step's chang
 stays as it is); its note gets "sequence ID: run k of N · the change" after the note, and its run.json a "sequence"
 entry. The simulator setting is the one the sequence started with. The next run starts a few seconds after one
 ends; when testDAQ is still running then (the run before is closing its boards) it waits and tries again for up to
-BUSY_WAIT_S. A run that fails stops the sequence (unless asked not to); Stop on the Run page stops the run and the
-sequence, Stop after this run lets the run going finish. No other run starts while a sequence goes.
+BUSY_WAIT_S, and so it does START_TRIES times after a file-system error (1.11). A run that fails stops the sequence
+(unless asked not to); Stop on the Run page stops the run and the sequence, Stop after this run lets the run going
+finish. No other run starts while a sequence goes.
 
 The sequence is kept in the state folder, with the configuration its runs are copies of and the computer's boot ID.
 After a server restart (an install, a crash) it goes on by itself (the user's choice in card D7Q6): the run going is
@@ -35,6 +36,8 @@ from xiaolab_daq_gui.web.settings import write_atomic
 PAUSE_S = 3.0               # between two runs
 BUSY_RETRY_S = 5.0          # a run that finds testDAQ still running is tried again this often ...
 BUSY_WAIT_S = 120.0         # ... for this long, then the sequence stops
+START_TRIES = 4             # a run that cannot start for a file-system error is tried again this often ...
+START_RETRY_S = 30.0        # ... this long apart (2 minutes in all, as for a busy testDAQ), then the sequence stops
 MAX_STEPS = 1000
 MAX_VALUES = 200
 GLOBAL_TARGETS = ("pulse_pre", "pulse_post", "trig_pre", "trig_post")
@@ -51,6 +54,13 @@ def boot_id() -> str | None:
             return f.read().strip() or None
     except (OSError, ValueError):
         return None
+
+
+def passing(err: Exception) -> bool:
+    """A start error that a moment later may be gone (1.11, C12): the file system (a network folder or the disk away
+    for a moment), or a raw data folder that is missing or not writable now (seen by the configuration check; the
+    sequence's configurations passed it at its start, so the folder changed since)."""
+    return isinstance(err, OSError) or (isinstance(err, RunError) and "global.rawdataFileDir: " in str(err))
 
 
 def _values(raw) -> list[int]:
@@ -103,6 +113,7 @@ class SequenceManager:
         self._cfgs: list[DaqConfig] = []
         self._next_at: float | None = None          # time.monotonic() of the next run's start (L18)
         self._waiting_since: float | None = None
+        self._tries = 0                             # of the run that could not start for a file-system error (1.11)
         self._load()
 
     # ---- the steps ----
@@ -238,9 +249,19 @@ class SequenceManager:
             self._end(f"stopped: run {k + 1} could not start ({err})")
             return
         except Exception as err:        # any reason (L11: a quote typo in the simulator options left it "running")
+            if s["runs"] and passing(err) and self._tries < START_TRIES:      # may be gone in a moment (1.11)
+                self._tries += 1
+                s["message"] = f"retrying {self._tries} of {START_TRIES} in {START_RETRY_S:.0f} s: {err}"
+                self._next_at = time.monotonic() + START_RETRY_S
+                self.station.activity(s["by"], "run sequence", f"run {k + 1} could not start ({err}): trying again in "
+                                      f"{START_RETRY_S:.0f} s ({self._tries} of {START_TRIES})")
+                self._save()
+                self.publish()
+                return
             self._end(f"stopped: run {k + 1} could not start ({err})")
             return
         self._waiting_since = None
+        self._tries = 0
         s["message"] = ""
         s["runs"].append({"index": k, "label": s["labels"][k], "run_dir": run_dir, "phase": "running"})
         self._save()
@@ -288,6 +309,7 @@ class SequenceManager:
         self.seq["ended"] = time.time()
         self.seq["message"] = ""
         self._waiting_since = None
+        self._tries = 0
         self._next_at = None
         self.station.activity(self.seq["by"], "run sequence", state)
         self._save()
