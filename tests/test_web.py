@@ -1985,5 +1985,29 @@ class PageTests(WebTestCase):
         self.assertEqual(unused, [])
 
 
+class PageScriptTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node") or shutil.which("nodejs"), "needs node (Node.js)")
+    def test_every_script_parses(self):
+        """Every script of the page parses (F7): a syntax error in any of them leaves the page blank or without
+        a tab. The scripts index.html loads with a plain <script> are read as classic scripts, all others as ES
+        modules (app.js and what it imports). Through stdin: node --check of a file does not look at an ES
+        module's syntax (node 22 passed a broken one)."""
+        node = shutil.which("node") or shutil.which("nodejs")
+        with open(STATIC / "index.html", encoding="utf-8") as f:
+            classic = {m for m in re.findall(r'<script src="/static/([^"?]+)', f.read())}
+        scripts = sorted(os.path.relpath(p, STATIC) for p in glob.glob(str(STATIC / "**" / "*.js"), recursive=True))
+        self.assertIn("js/app.js", scripts)
+        self.assertTrue(classic and classic <= set(scripts), classic)
+        bad = []
+        for name in scripts:
+            kind = "commonjs" if name in classic else "module"
+            with open(STATIC / name, "rb") as f:
+                p = subprocess.run([node, f"--input-type={kind}", "--check"], stdin=f, capture_output=True, timeout=60)
+            if p.returncode:
+                err = p.stderr.decode(errors="replace").splitlines()
+                bad.append(f"{name}: " + next((line for line in err if "Error" in line), err[-1] if err else "?"))
+        self.assertEqual(bad, [])
+
+
 if __name__ == "__main__":
     unittest.main()
