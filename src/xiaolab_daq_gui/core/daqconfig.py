@@ -512,7 +512,7 @@ class Problem:
     message: str
 
 
-_IP_PART = re.compile(r"0|[1-9]\d{0,2}")
+_IP_PART = re.compile(r"0|[1-9][0-9]{0,2}")         # ASCII digits only: \d also takes "٣" or "３" (B19)
 
 
 def valid_ip_suffix(ip: str) -> bool:
