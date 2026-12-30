@@ -1,6 +1,7 @@
 """Card D7Q6, group 3 (configuration and inputs) of the full check of v1.0.41 (report 261230_web9694daq_check,
 section 3c: the reviewer's IDs B7, B8, B10, B11, B16, B19, D9, D10, D11, E16), each test failing on v1.0.89."""
 
+import json
 import os
 import unittest
 
@@ -40,6 +41,35 @@ class RequestErrorTests(WebTestCase):
                                        headers={**CHANGE, "Content-Type": "application/json; charset=x-no-such"})
             self.assertEqual(r.status, 400, path)
             self.assertEqual((await r.json())["error"], "the request is not JSON")
+
+
+class SaveTests(WebTestCase):
+    async def edit(self, change):
+        """change(config dict) on the server's configuration, through the page's API"""
+        c = await (await self.client.get("/api/config")).json()
+        mine = json.loads(json.dumps(c["config"]))
+        change(mine)
+        r = await self.client.put("/api/config", json={"config": mine, "base": c["version"]}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+
+    def file(self):
+        with open(self.conf, "rb") as f:
+            return f.read()
+
+    async def test_b10_unreadable_file_not_saved(self):
+        """B10: a mask of -1 (from a script; the page has no such field) was saved as "channelenable=0x-1;", a file
+        no reader takes (the server's next start fell back to its defaults). Save now refuses it and keeps the file."""
+        await self.login("oper1")
+        before = self.file()
+        await self.edit(lambda c: c["boards"][0].update(channelenable=-1))
+        r = await self.client.post("/api/config/save", json={}, headers=CHANGE)
+        self.assertEqual(r.status, 400, await r.text())
+        self.assertIn("not saved: the file would not read back", (await r.json())["error"])
+        self.assertIn("8-bit mask", (await r.json())["error"])
+        self.assertEqual(self.file(), before)
+        await self.edit(lambda c: c["boards"][0].update(channelenable=0xFF))      # a good one is saved as before
+        r = await self.client.post("/api/config/save", json={}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
 
 
 if __name__ == "__main__":

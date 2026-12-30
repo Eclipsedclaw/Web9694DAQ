@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.95 (2026-12-31)
+
+- Save refuses a file that would not read back (B10): Save refuses a configuration whose file would not read back the same (for example channelenable -1) and leaves the file untouched; other configurations with errors still save, and Start refuses them as before
+
 ## v1.0.94 (2026-12-31)
 
 - Odd inputs refused clearly (B19, D10, D11): a board's IP part takes only the plain digits 0-9 (no Arabic-Indic or full-width digits)
