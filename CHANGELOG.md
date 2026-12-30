@@ -8,6 +8,11 @@ the new version.
 
 ## Unreleased
 
+## v1.0.87 (2026-12-31)
+
+- Documents name this repository (F18): no links to folders outside it (ad9694daqtrigchain and the analysis scripts are named as separate repositories), the folder is called Web9694DAQ, and the version examples use versions a clone has
+- Group-writable run folders need a set-group-ID folder (F21): INSTALL says so and gives the one-time chgrp + chmod g+s for the raw data folder (the lab's DAQ_yy_data/raw is already set up this way)
+
 ## v1.0.86 (2026-12-31)
 
 - pip install includes the page (F16): pyproject.toml lists the page files (web/static) and the two READMEs, so pip install . or a wheel ships the web page too (build.sh was not affected: it copies src/ as it is)

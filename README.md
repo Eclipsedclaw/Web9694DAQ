@@ -1,13 +1,13 @@
 # XIAOLAB DAQ
 
-A web page for the 8-card AD9694 readout on $YOUR_SERVER. It edits `testdaq.conf`, checks the card links, runs `testDAQ` (from [ad9694daqtrigchain](../ad9694daqtrigchain)), shows the run live, converts the data to ROOT when asked (off by default since v1.0.34: the DAQ_YY analysis makes the reduced ROOT files it keeps from the `.dat` itself; also with every card per trigger in one file), and runs the [DAQ_YY analysis scripts](../SJTU_TOFmeter/DAQ_YY/scripts) on it. One server runs on $YOUR_SERVER for the whole lab; everyone opens it in their own browser.
+A web page for the 8-card AD9694 readout on $YOUR_SERVER. It edits `testdaq.conf`, checks the card links, runs `testDAQ` (from `ad9694daqtrigchain`, the readout program: a separate repository, in the folder next to this one), shows the run live, converts the data to ROOT when asked (off by default since v1.0.34: the DAQ_YY analysis makes the reduced ROOT files it keeps from the `.dat` itself; also with every card per trigger in one file), and runs the DAQ_YY analysis scripts on it (`SJTU_TOFmeter/DAQ_YY/scripts`, also a separate repository next to this one). One server runs on $YOUR_SERVER for the whole lab; everyone opens it in their own browser.
 
 **State:** tested with the simulator and the lab's recorded runs (see [tests](tests/README.md)); the real runs are taken by the lab's `testDAQ`, which the server only starts and follows.
 
 ## Install and update (on $YOUR_SERVER)
 
 ```bash
-cd $YOUR_INSTALL_DIR/XIAOLAB_DAQ_GUI
+cd $YOUR_INSTALL_DIR/Web9694DAQ                    # the folder of this repository
 ./setup.sh                                          # once, as yourself: the packages and the Python environment
 sudo ./build.sh --service-user $YOUR_USER --admin $YOUR_USER   # the first build: /opt/XIAOLAB_DAQ_WEB + the service
 sudo ./build.sh                                     # every update (a single run going goes on; refused during a run sequence, unless --force)
@@ -70,7 +70,7 @@ The file formats and the trigger settings: [src/xiaolab_daq_gui/core/README.md](
 | "open the page as http://localhost:PORT" | Use `localhost` or `127.0.0.1` in the address (through ssh -L), not $YOUR_SERVER's name |
 | The dot next to the run state, top right, is not green | The connection to the server is lost; the page connects again by itself |
 | Start, Stop and Configuration are greyed out | You are a viewer: sign in as an operator |
-| A card stays red after **Check links** | Follow the link runbook in `SJTU_TOFmeter/DAQ_YY/README.md` |
+| A card stays red after **Check links** | Follow the link runbook in `SJTU_TOFmeter/DAQ_YY/README.md` (in the analysis repository, not in this one) |
 | testDAQ ends with an error | Its last lines are red in the testDAQ output, and in `<save folder>/<run>/testdaq.log` |
 | *not sent to the server* on the Configuration page | The server did not take the edit (the reason follows); it is sent again by itself, or with your next edit |
 | A red ROOT line | The `.dat` file is fine; see `raw2root.log` in the run folder, and convert the file again in Tools |
