@@ -384,7 +384,19 @@ class RoleTests(WebTestCase):
         self.assertEqual(r.status, 401)
         await self.login("view1")
         self.assertEqual((await c.post("/api/run/start", headers=CHANGE)).status, 403)
+        log = os.environ["XIAOLAB_DAQ_TEST_PING_LOG"]
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(log)
         self.assertEqual((await c.post("/api/links/check", headers=CHANGE)).status, 200)    # viewers may ping
+        for _ in range(100):                    # the check ends in about a moment: the stand-in answers at once
+            await asyncio.sleep(0.05)
+            if not self.station.links.running:
+                break
+        self.assertFalse(self.station.links.running)
+        with open(log) as f:                    # the stand-in of tests/stubs got every card, the real ping none (F3)
+            pinged = sorted(line.split()[-1] for line in f)
+        self.assertEqual(pinged, sorted(b.address for b in self.station.cfg.boards))
+        self.assertEqual({r["ok"] for r in self.station.links.view()["results"]}, {False})
         await self.login("oper1")
         self.assertEqual((await (await c.get("/api/me")).json())["role"], "operator")
         self.assertEqual((await c.get("/api/run/preview")).status, 200)
