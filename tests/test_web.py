@@ -1172,7 +1172,8 @@ class SequenceTests(WebTestCase):
         self.assertEqual((last["phase"], last["stop_requested"]), ("finished", True))
 
     async def test_restart(self):
-        """After a server restart the sequence is interrupted (not resumed); its run goes on and keeps its entry."""
+        """After a server restart the sequence goes on (card D7Q6; it was interrupted before): its run goes on and
+        keeps its entry, then the next run starts (more in test_d7q6_seq.py)."""
         await self.login("oper1")
         status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 2, "duration_s": 5})
         self.assertEqual(status, 200, body)
@@ -1184,14 +1185,10 @@ class SequenceTests(WebTestCase):
         await self.client.close()
         self.client = await self.start_server()
         await self.login("oper1")
-        self.assertEqual((await self.seq())["state"], "interrupted: the server restarted")
+        self.assertEqual((await self.seq())["state"], "running")
         self.assertTrue((await self.run_state())["active"])
-
-        async def ended():
-            return not (await self.run_state())["active"]
-        await self.wait(ended, 40, "the end of the run")
-        await asyncio.sleep(1)
-        self.assertFalse((await self.run_state())["active"])        # no second run
+        seq = await self.wait_seq("finished", 60)
+        self.assertEqual([r["phase"] for r in seq["runs"]], ["finished", "finished"])
         with open(os.path.join(run_dir, "run.json")) as f:
             summary = json.load(f)
         self.assertEqual((summary["phase"], summary["sequence"]["run"], summary["sequence"]["of"]), ("finished", 1, 2))
@@ -1552,7 +1549,7 @@ class RecordLimitWebTests(WebTestCase):
         await self.client.close()                                                          # restart during the run
         self.client = await self.start_server()
         await self.login("oper1")
-        await self.wait(await ended("interrupted: the server restarted"), 40, "the end of the run")
+        await self.wait(await ended("finished"), 60, "the end of the sequence (it goes on after a restart: D7Q6)")
         with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as f:
             summary = json.load(f)
         self.assertEqual(summary["phase"], "finished")

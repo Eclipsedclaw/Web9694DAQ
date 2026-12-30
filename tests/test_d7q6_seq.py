@@ -1,0 +1,193 @@
+"""Card D7Q6 (2026-12-30, the user: fix all 100 findings of report 261230_web9694daq_check): the run sequences and
+Start. One test (or more) for each item, failing on v1.0.41: 1.1 with the resume after a server restart, K1, 1.15,
+1.11, 1.12, 1.14 and 1.6 (the free space before each run of a sequence)."""
+
+import asyncio
+import json
+import os
+import time
+
+from tests.test_web import CHANGE, WebTestCase, load_config, read_note
+from xiaolab_daq_gui.web import sequence as sequence_module
+
+
+class SeqTestCase(WebTestCase):
+    """A server of its own with the simulator; the .dat file written (the tests' built-in configuration has it off,
+    the lab's on) and a short pause between two runs."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.addCleanup(setattr, sequence_module, "PAUSE_S", sequence_module.PAUSE_S)
+        sequence_module.PAUSE_S = 0.3
+        self.station.cfg.global_config.writeRawFile = 1
+
+    async def seq(self):
+        return (await (await self.client.get("/api/state")).json())["sequence"]
+
+    async def post(self, path, data=None):
+        r = await self.client.post(path, json=data or {}, headers=CHANGE)
+        return r.status, await r.json()
+
+    async def restart(self):
+        """The server stops (testDAQ goes on) and a new one starts, as at an install or after a crash."""
+        await self.client.close()
+        self.client = await self.start_server()
+        await self.login("oper1")
+
+    async def wait_running(self, what="the run"):
+        async def running():
+            return (await self.run_state()).get("phase") == "running"
+        await self.wait(running, 30, what)
+
+    async def wait_seq(self, state, timeout_s):
+        async def there():
+            s = await self.seq()
+            return s is not None and s["state"] == state and not (await self.run_state())["active"]
+        await self.wait(there, timeout_s, f"the sequence {state}")
+        return await self.seq()
+
+    async def wait_file(self, path, timeout_s):
+        end = time.time() + timeout_s
+        while not os.path.exists(path) and time.time() < end:
+            await asyncio.sleep(0.2)
+        self.assertTrue(os.path.exists(path), f"{path} did not appear within {timeout_s} s")
+
+    def edit_seq_file(self, change):
+        """Changes the sequence's record in the state folder (while no server runs)."""
+        path = os.path.join(self.station.state_dir, "sequence.json")
+        with open(path, encoding="utf-8") as f:
+            s = json.load(f)
+        change(s)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(s, f)
+
+    def activities(self, action):
+        return [a["detail"] for a in self.station.activity_log if a["action"] == action]
+
+
+class ResumeTests(SeqTestCase):
+    """1.1 (F1, C1) and the user's choice in card D7Q6: after a server restart a sequence goes on by itself (the run
+    going is followed to its end, then the next run starts as planned), but not after a restart of the computer (its
+    boot ID changed): then it ends as interrupted, with an end time and an activity line, and the page shows it. In
+    v1.0.41 every restart left it 'interrupted: the server restarted' without an end time, and the page never showed it."""
+
+    async def test_goes_on_after_restarts(self):
+        """Two restarts in a row during the first run: the sequence goes on with its own configuration (the edits of
+        the configuration it started from were not saved: a new server reads the file again), and says so."""
+        self.station.cfg.boards[0].thresholds = [77] * 8
+        await self.login("oper1")
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 2, "duration_s": 5})
+        self.assertEqual(status, 200, body)
+        first = body["sequence"]["runs"][0]["run_dir"]
+        await self.wait_running("the first run")
+        for k in (1, 2):
+            await self.restart()
+            seq = await self.seq()
+            self.assertEqual(seq["state"], "running")
+            self.assertEqual(len(seq["resumed"]), k)
+            self.assertRegex(seq["resumed"][-1], r"^resumed after a server restart at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
+            self.assertEqual(len([d for d in self.activities("run sequence")
+                                  if d.startswith("resumed after a server restart at ")]), k)
+            self.assertNotIn("config", seq)                     # the page gets no configuration text
+        seq = await self.wait_seq("finished", 90)
+        self.assertEqual([r["phase"] for r in seq["runs"]], ["finished", "finished"])
+        self.assertEqual(seq["runs"][0]["run_dir"], first)
+        second = seq["runs"][1]["run_dir"]
+        cfg, _ = load_config(os.path.join(second, "testdaq.conf"))
+        self.assertEqual((cfg.boards[0].thresholds, cfg.global_config.daqruntime, cfg.global_config.writeRawFile),
+                         ([77] * 8, 5, 1))
+        self.assertTrue(read_note(os.path.join(second, "testdaq.conf")).endswith("run 2 of 2 · repeat 2 of 2"))
+        with open(os.path.join(second, "run.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["sequence"]["run"], 2)
+
+    async def test_run_ended_while_the_server_was_down(self):
+        """The first run ends while no server runs: the next server writes its record and starts the second run."""
+        await self.login("oper1")
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 2, "duration_s": 2})
+        self.assertEqual(status, 200, body)
+        first = body["sequence"]["runs"][0]["run_dir"]
+        await self.wait_running("the first run")
+        await self.client.close()
+        await self.wait_file(os.path.join(first, "testdaq.exit"), 30)
+        self.assertFalse(os.path.exists(os.path.join(first, "run.json")))
+        self.client = await self.start_server()
+        await self.login("oper1")
+        seq = await self.wait_seq("finished", 60)
+        self.assertEqual([(r["run_dir"] == first, r["phase"]) for r in seq["runs"]], [(True, "finished"), (False, "finished")])
+
+    async def test_records_written_but_not_heard(self):
+        """Two moments a server can stop at: the run's record written but not yet the sequence's (it goes on from
+        the record), and the run started but not yet in the sequence's record (that run is taken, not started twice)."""
+        await self.login("oper1")
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 2, "duration_s": 2})
+        self.assertEqual(status, 200, body)
+        first = body["sequence"]["runs"][0]["run_dir"]
+        await self.wait_running("the first run")
+        await self.client.close()
+        await self.wait_file(os.path.join(first, "testdaq.exit"), 30)
+        with open(os.path.join(first, "run.json"), "w", encoding="utf-8") as f:     # as the server writes it at the
+            json.dump({"run_folder": first, "phase": "finished", "data_files": []}, f)  # end, before the sequence hears
+        os.remove(os.path.join(self.station.state_dir, "current_run.json"))
+        self.client = await self.start_server()
+        await self.login("oper1")
+        seq = await self.wait_seq("finished", 60)
+        self.assertEqual([r["phase"] for r in seq["runs"]], ["finished", "finished"])
+
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 2, "duration_s": 3})
+        self.assertEqual(status, 200, body)
+        first = body["sequence"]["runs"][0]["run_dir"]
+        await self.wait_running("the first run of the second sequence")
+        await self.client.close()
+        self.edit_seq_file(lambda s: s.update(runs=[]))
+        self.client = await self.start_server()
+        await self.login("oper1")
+        seq = await self.wait_seq("finished", 60)
+        self.assertEqual([(r["run_dir"] == first, r["phase"]) for r in seq["runs"]], [(True, "finished"), (False, "finished")])
+        self.assertEqual(len(os.listdir(self.station.settings.runs_folder())), 4)     # no run taken twice
+
+    async def test_interrupted_when_the_computer_restarted(self):
+        """Another boot ID (the computer restarted: the setup may be off) or none known (a sequence of an older
+        version): the sequence ends as interrupted, with an end time and an activity line; the run going is
+        still followed to its end, and no further run starts."""
+        await self.login("oper1")
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 2, "duration_s": 4})
+        self.assertEqual(status, 200, body)
+        await self.wait_running("the first run")
+        await self.client.close()
+        self.edit_seq_file(lambda s: s.update(boot_id="a start of the computer before this one"))
+        before = time.time()
+        self.client = await self.start_server()
+        await self.login("oper1")
+        seq = await self.seq()
+        self.assertEqual(seq["state"], "interrupted: the computer restarted")
+        self.assertGreaterEqual(seq["ended"], before)
+        self.assertIn("interrupted: the computer restarted", self.activities("run sequence"))
+        self.assertTrue((await self.run_state())["active"])            # the run going is followed ...
+        seq = await self.wait_seq("interrupted: the computer restarted", 40)
+        await asyncio.sleep(1)
+        self.assertFalse((await self.run_state())["active"])           # ... and no second run starts
+        self.assertEqual(len(seq["runs"]), 1)
+
+        await self.client.close()                                       # a sequence of v1.0.41: no boot ID kept
+        self.edit_seq_file(lambda s: [s.update(state="running", runs=[]), s.pop("boot_id", None), s.pop("ended", None)])
+        self.client = await self.start_server()
+        seq = await self.seq()
+        unknown = "interrupted: the server restarted, and it is not known whether the computer restarted"
+        self.assertEqual(seq["state"], unknown)
+        self.assertIn("ended", seq)
+        self.assertIn(unknown, self.activities("run sequence"))
+
+    async def test_stop_before_a_restart_stays(self):
+        """Stop after this run, then a restart: the sequence stays stopped; the run going finishes, no other starts."""
+        await self.login("oper1")
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 3, "duration_s": 4})
+        self.assertEqual(status, 200, body)
+        await self.wait_running("the first run")
+        status, body = await self.post("/api/sequence/stop", {"now": False})
+        self.assertEqual((status, body["sequence"]["state"]), (200, "stopped by oper1"))
+        await self.restart()
+        self.assertEqual((await self.seq())["state"], "stopped by oper1")
+        seq = await self.wait_seq("stopped by oper1", 40)
+        await asyncio.sleep(1)
+        self.assertFalse((await self.run_state())["active"])
+        self.assertEqual(len(seq["runs"]), 1)

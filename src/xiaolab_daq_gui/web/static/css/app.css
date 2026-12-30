@@ -260,6 +260,7 @@ input[type="number"].input { width: 110px; }
 /* a run sequence: the line under the run bar, and its dialog */
 .seq-line { gap: 8px; font-size: 12.5px; padding: 6px 10px; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent-strong); }
 .seq-line.ended { background: var(--surface-2); color: var(--text-2); }
+.seq-line.warn { background: var(--warning-soft); color: var(--warning-text); }
 .seq-line svg { width: 14px; height: 14px; flex: none; }
 .seq-line .btn { flex: none; }
 .seq-list { max-height: 220px; overflow: auto; }
