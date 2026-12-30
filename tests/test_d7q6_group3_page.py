@@ -480,6 +480,24 @@ class ConfigPageTests(PageCase):
         typed = "Cs-137 at 10 cm, HV 1450 V"
         self.assertEqual(out, {"meanwhile": typed, "notes": [typed, typed], "shown": typed, "errors": []})
 
+    def test_b18_raw_folder_hint_numbers_runs_as_they_are(self):
+        """B18: the hint under the raw data folder said "A run's number is one more than that of the newest run*.dat
+        in this folder", testDAQ's own numbering. Since the folder for every run (the default), the server gives each
+        run a folder runNNNNN of its own, numbered one more than the highest run number in the folder. The hint now
+        says so, and gives the old rule for when that setting is off."""
+        out = self.run_page(config_page(r"""
+            const root = document.createElement("main");
+            configPage(root, app);
+            const label = findAll(root, (n) => n.classList.contains("label") && n.textContent === "raw data folder")[0];
+            const cells = label.parentNode.children;
+            done({ hint: cells[cells.indexOf(label) + 2].textContent });
+        """))
+        self.assertEqual(out["hint"], "Must exist, or testDAQ stops (not needed while the .dat file is not written). "
+                         "Each run gets a folder of its own in it, runNNNNN, numbered one more than the highest run "
+                         "number in this folder. Without run folders (Settings: a folder for every run), a run's number "
+                         "is one more than that of the newest run*.dat. Whether the .dat file is written is set on the "
+                         "Run page (Write the .dat file).")
+
 
 class SettingsPageTests(PageCase):
     def test_b17_settings_page_shows_what_was_saved(self):
