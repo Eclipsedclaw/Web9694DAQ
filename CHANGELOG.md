@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.65 (2026-12-31)
+
+- Renamed testDAQ copies count as running (1.5): a renamed testDAQ copy (testDAQ_reclimit, testDAQ.before_*) now counts as a running testDAQ, so the page and a sequence no longer start a second testDAQ on the same cards
+
 ## v1.0.64 (2026-12-31)
 
 - Room on the disk before each run (1.6): each run of a sequence starts only when its raw data folder has 10 GB plus 1.2 × the previous run's data free; otherwise the sequence stops and says how much is free and how much is needed
