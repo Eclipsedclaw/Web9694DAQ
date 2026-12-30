@@ -68,6 +68,16 @@ class SeqTestCase(WebTestCase):
         await self.wait(there, timeout_s, f"the sequence {state}")
         return await self.seq()
 
+    async def wait_seq_end(self, timeout_s, seen=None):
+        """The sequence's record once it ended (seen: a list that gets every message shown meanwhile)."""
+        async def ended():
+            s = await self.seq()
+            if seen is not None and s and s.get("message") and s["message"] not in seen:
+                seen.append(s["message"])
+            return s is not None and s["state"] != "running" and not (await self.run_state())["active"]
+        await self.wait(ended, timeout_s, "the end of the sequence")
+        return await self.seq()
+
     async def wait_file(self, path, timeout_s):
         end = time.time() + timeout_s
         while not os.path.exists(path) and time.time() < end:
@@ -282,3 +292,58 @@ class StaleStartTests(SeqTestCase):
             status, body = await self.post("/api/run/start", {"base": bad})
             self.assertEqual(status, 400, body)
         self.assertFalse((await self.run_state())["active"])
+
+
+class StartRetryTests(SeqTestCase):
+    """1.11 (C12): a run of a sequence that cannot start for a file-system error (a network folder or the disk away for
+    a moment; a raw data folder missing then) is tried again a few times before the sequence stops. In v1.0.41 the
+    first such error ended a long sequence; only a testDAQ still running was waited for."""
+
+    def flaky_start(self, failures):
+        """RunManager.start, with the errors of failures raised in turn from the second run on (None: it starts)."""
+        real = self._real_start = getattr(self, "_real_start", self.station.runs.start)
+        calls = []
+
+        def start(*args, **kwargs):
+            calls.append(1)
+            if len(calls) >= 2 and failures:
+                failure = failures.pop(0)
+                if failure is not None:
+                    raise failure
+            return real(*args, **kwargs)
+        self.station.runs.start = start
+        self.addCleanup(setattr, sequence_module, "START_RETRY_S", getattr(sequence_module, "START_RETRY_S", None))
+        sequence_module.START_RETRY_S = 0.3
+
+    async def test_tried_again(self):
+        folder = "the configuration has errors: global.rawdataFileDir: folder /net/raw does not exist (testDAQ stops)"
+        self.flaky_start([OSError(5, "Input/output error", "/net/raw"), runs_module.RunError(folder)])
+        await self.login("oper1")
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 2, "duration_s": 2})
+        self.assertEqual(status, 200, body)
+        seq = await self.wait_seq_end(60)
+        self.assertEqual(seq["state"], "finished")
+        self.assertEqual([r["phase"] for r in seq["runs"]], ["finished", "finished"])
+        tried = [d for d in self.activities("run sequence") if "trying again" in d]
+        self.assertEqual(len(tried), 2, tried)
+        self.assertIn("Input/output error", tried[0])
+
+    async def test_stops_after_the_tries(self):
+        """An error that stays ends the sequence after the tries; an error that is not of the file system at once."""
+        self.flaky_start([OSError(28, "No space left on device", "/raw")] * 10)
+        await self.login("oper1")
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 2, "duration_s": 2})
+        self.assertEqual(status, 200, body)
+        seen = []
+        seq = await self.wait_seq_end(60, seen)
+        self.assertEqual(seq["state"], "stopped: run 2 could not start ([Errno 28] No space left on device: '/raw')")
+        tried = [d for d in self.activities("run sequence") if "trying again" in d]
+        self.assertEqual(len(tried), sequence_module.START_TRIES, tried)
+        self.assertTrue(all(m.startswith("retrying ") for m in seen), seen)    # as the page reads them (run.js)
+        self.assertEqual(seq["message"], "")
+        self.flaky_start([runs_module.RunError("testDAQ not found or not executable: /x")])
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 2, "duration_s": 2})
+        self.assertEqual(status, 200, body)
+        seq = await self.wait_seq_end(60)
+        self.assertEqual(seq["state"], "stopped: run 2 could not start (testDAQ not found or not executable: /x)")
+        self.assertEqual(len([d for d in self.activities("run sequence") if "trying again" in d]), len(tried))
