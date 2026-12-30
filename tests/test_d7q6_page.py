@@ -12,7 +12,7 @@ import subprocess
 import sys
 import unittest
 
-from tests.test_web import CHANGE, STATIC, TMP, WebTestCase
+from tests.test_web import CHANGE, PASSWORD, STATIC, TMP, WebTestCase
 
 NODE = shutil.which("node") or shutil.which("nodejs")
 
@@ -254,6 +254,34 @@ class AnalysisJobLimitTests(WebTestCase):
         jobs = (await (await self.client.get("/api/tools/jobs")).json())["jobs"]
         self.assertLessEqual(len(jobs), 30)
         self.assertEqual(jobs[-1]["status"], "running")                # the job that runs stays in the list
+
+
+class SignInWaitTests(WebTestCase):
+    async def test_d6_right_password_after_the_wait(self):
+        """2.3 (D6): the tries of a name were held one after the other, each for its wait, and a try while 3 waited
+        was refused (429), the right password too: anyone on the computer (every page comes through the ssh tunnel
+        as 127.0.0.1) could keep a name locked out. Now a try before the name's next allowed time is refused at once,
+        and the right password signs in at the first try after it; still one password check of a name at a time."""
+        import asyncio
+        import time
+
+        async def login(password):
+            return await self.client.post("/api/login", json={"name": "oper1", "password": password}, headers=CHANGE)
+        self.assertEqual((await login("wrong 1")).status, 401)
+        tries = [asyncio.ensure_future(login(f"wrong {k}")) for k in (2, 3, 4)]         # at once
+
+        async def answered():                       # a wrong password's answer comes when the next try is allowed
+            return any(t.done() and t.result().status == 401 for t in tries)
+        await self.wait(answered, 10, "the answer to a wrong password")
+        t0 = time.monotonic()
+        r = await login(PASSWORD)
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertLess(time.monotonic() - t0, 1.5)     # at once, not after the wrong tries still held (6 s)
+        answers = [await t for t in tries]
+        self.assertEqual(sorted(a.status for a in answers), [401, 429, 429])
+        self.assertIn("try again in", (await next(a for a in answers if a.status == 429).json())["error"])
+        failed = [a for a in self.station.activity_log if a["action"] == "failed sign-in"]
+        self.assertEqual(len(failed), 2)                # the tries refused at once were not checked: no parallel guesses
 
 
 class JobListPageTests(PageScriptCase):

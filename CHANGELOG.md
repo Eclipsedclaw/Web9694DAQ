@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.48 (2026-12-31)
+
+- A sign-in name cannot be locked out (2.3): the right password signs in at the first try after a name's wait; wrong tries are no longer held, so nobody can keep a name locked
+
 ## v1.0.47 (2026-12-31)
 
 - Analysis job list limited (2.2): analysis jobs wait at most 16 per user and 64 in all, as ROOT conversions do, so the job list stays short

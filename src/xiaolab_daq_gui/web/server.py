@@ -37,7 +37,6 @@ LOCAL_NAMES = {"localhost", "127.0.0.1", "::1"}
 OPEN_PATHS = {"/api/me", "/api/login"}          # reachable when guests are off and nobody is signed in
 EXPORT_STALL_S = 30             # a text export whose download does not move this long is ended
 LOGIN_WAIT_MAX_S = 30           # a wrong password: the next try of that name waits 0.5 s, 1 s, 2 s, ... up to this
-LOGIN_QUEUE = 3                 # tries of one name waiting at once; more are refused (429)
 LOGIN_CHECKS = 2                # password checks at once (scrypt: 16 MB and 50 ms each)
 LOGIN_NAMES_KEPT = 5000         # names with failed tries remembered at most
 SECURITY_HEADERS = {
@@ -256,37 +255,37 @@ async def login(request: web.Request) -> web.Response:
     if not NAME.match(name):            # not a name an account can have: not remembered, not logged (A3: every
         await asyncio.sleep(0.5)        # name, up to 4 MB, was kept in memory and in the activity log)
         return fail(401, "wrong user name or password")
-    # One try of a name at a time, and after a wrong password the next one waits longer: parallel guesses cannot
-    # pass the limit (A4), and the right password always signs in (a wrong try now and then cannot lock a name out)
+    # One password check of a name at a time, and after a wrong password the next try of that name is allowed only
+    # after a wait that grows (0.5 s, 1 s, 2 s, ... 30 s): guesses, parallel ones too, cannot pass that limit (A4).
+    # A try before then is refused at once, never held: held tries let anyone on the computer keep a name locked
+    # out, the right password too (2.3, D6); now the right password signs in at the first try after the wait.
     app = request.app
-    locks, fails = app["login_locks"], app["login_fails"]
-    lock = locks.get(name)
-    if lock is None:
-        if len(locks) > LOGIN_NAMES_KEPT:
-            for k in [k for k, v in locks.items() if not v.locked()]:
-                del locks[k]
-        lock = locks[name] = asyncio.Lock()
-    waiting = app["login_waiting"]
-    if waiting.get(name, 0) >= LOGIN_QUEUE:
-        return fail(429, "too many sign-ins of this name at once: try again in a moment")
-    waiting[name] = waiting.get(name, 0) + 1
+    fails, next_try, checking = app["login_fails"], app["login_next"], app["login_checking"]
+    wait = next_try.get(name, 0.0) - time.monotonic()
+    if name in checking or wait > 0:
+        return fail(429, f"too many tries of this name: try again in {max(1, math.ceil(wait))} s")
+    count = fails.get(name, 0) + 1                  # wrong passwords in a row, if this one is wrong too
+    delay = min(LOGIN_WAIT_MAX_S, 0.5 * 2 ** min(count - 1, 8))
+    checking.add(name)
     try:
-        async with lock:
-            async with app["login_checks"]:
-                ok = await asyncio.to_thread(st.accounts.verify, name, password)
-            if not ok:
-                count = fails.get(name, 0) + 1
-                if len(fails) > LOGIN_NAMES_KEPT:
-                    fails.clear()
-                fails[name] = count
-                st.activity(None, "failed sign-in", name)
-                await asyncio.sleep(min(LOGIN_WAIT_MAX_S, 0.5 * 2 ** min(count - 1, 8)))
-                return fail(401, "wrong user name or password")
-            fails.pop(name, None)
+        async with app["login_checks"]:
+            ok = await asyncio.to_thread(st.accounts.verify, name, password)
     finally:
-        waiting[name] -= 1
-        if not waiting[name]:
-            del waiting[name]
+        checking.discard(name)
+    if not ok:
+        if len(fails) > LOGIN_NAMES_KEPT:
+            fails.clear()
+        if len(next_try) > LOGIN_NAMES_KEPT:        # the names whose wait is over
+            now = time.monotonic()
+            for k in [k for k, t in next_try.items() if t <= now]:
+                del next_try[k]
+        fails[name] = count
+        next_try[name] = time.monotonic() + delay
+        st.activity(None, "failed sign-in", name)
+        await asyncio.sleep(delay)                  # the answer comes when the next try is allowed
+        return fail(401, "wrong user name or password")
+    fails.pop(name, None)
+    next_try.pop(name, None)
     token = st.sessions.create(name, st.accounts.stamp(name))
     st.accounts.touch_login(name)
     st.activity(name, "signed in")
@@ -850,8 +849,8 @@ def create_app(station: Station | None = None) -> web.Application:
     app = web.Application(middlewares=[guard], client_max_size=4 << 20)
     app["station"] = station or Station()
     app["login_fails"] = {}                     # name -> wrong passwords in a row
-    app["login_locks"] = {}                     # name -> one try at a time
-    app["login_waiting"] = {}                   # name -> tries waiting for it
+    app["login_next"] = {}                      # name -> when its next try is allowed (time.monotonic())
+    app["login_checking"] = set()               # names whose password is being checked
     app["login_checks"] = asyncio.Semaphore(LOGIN_CHECKS)
     app["background"] = set()
     app["export_lock"] = asyncio.Lock()         # one text export at a time
