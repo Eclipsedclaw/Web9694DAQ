@@ -1961,6 +1961,12 @@ class PageTests(WebTestCase):
         used |= {text for f, _, text in actions if not f} | {"run ended: finished", "run ended: failed"}
         missing = sorted(text for text in used if text not in zh)
         self.assertEqual(missing, [])
+        # and no entry that nothing uses any more (E19): each is one of the texts above or written in a script or
+        # in the server's code (as it is, or escaped in a JS or Python string)
+        code = js + py + "".join(open(p, encoding="utf-8").read() for p in glob.glob(str(STATIC / "*.html")))
+        unused = sorted(k for k in zh if k not in used and
+                        not any(v in code for v in (k, json.dumps(k, ensure_ascii=False)[1:-1], k.replace("'", "\\'"))))
+        self.assertEqual(unused, [])
 
 
 if __name__ == "__main__":
