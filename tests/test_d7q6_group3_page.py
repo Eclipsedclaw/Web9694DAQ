@@ -180,5 +180,43 @@ class MatchWindowTests(PageCase):
                                "kept": "1000000000", "errors": []})
 
 
+class SameButtonsTests(PageCase):
+    def test_e5_channel_picker_keeps_its_buttons(self):
+        """E5: with Channels… open, every live view (one a second) made the picker's buttons anew, so a click that
+        began on a button and ended on its successor was lost, and so was the keyboard's place. Now the buttons stay
+        while the channels and those read out are the same; only their state is set."""
+        out = self.run_page(PANEL + r"""
+            localStorage.setItem("xiaolab.wave.sel.1", "[0,1]");
+            const app = { state: { run: RUN, config: { config: { boards: [CARD] } } } };
+            let seq = 3, asked = 0;
+            globalThis.answer = () => { asked += 1; return reply(200, { ...liveView([0, 1].map((ch) => ({ ch }))), seq: ++seq }); };
+            const panel = wavePanel(app);
+            findAll(panel.controls, (n) => n.getAttribute("title") === "Choose the channels to show")[0].fire("click");
+            const buttons = () => [...byClass(panel.controls, "chan-grid")[0].children, ...byClass(panel.controls, "chan-presets")[0].children];
+            const before = buttons(), was = asked;
+            await sleep(2300);                                     // two views meanwhile, one a second
+            const after = buttons();
+            done({ views: asked - was >= 2, same: after.length === 11 && after.every((b, i) => b === before[i]),
+                   on: after.slice(0, 8).map((b) => b.getAttribute("aria-pressed")) });
+        """)
+        self.assertEqual(out, {"views": True, "same": True, "on": ["true", "true"] + ["false"] * 6, "errors": []})
+
+    def test_e5_combined_chips_stay(self):
+        """E5: the Combined view made its chips (each channel in the plot, with its × button) anew at every refresh,
+        twice a second, so a click on × could be lost. Now they are made again only when they change."""
+        out = self.run_page(COMBINED + r"""
+            globalThis.answer = () => reply(200, VIEW());
+            const combo = combinedView(app, { getSource: () => ({ source: "live", file: "" }) });
+            combo.setActive(true);
+            await sleep(100);
+            const chips = byClass(combo.controls, "comb-chips")[0];
+            const before = [...chips.children];
+            await combo.load(false);                                // two live refreshes (the wave panel's timer)
+            await combo.load(false);
+            done({ n: chips.children.length, same: chips.children.every((c, i) => c === before[i]) });
+        """, stubs={"plots.js": test_d7q8.STUBS["plots.js"]})
+        self.assertEqual(out, {"n": 2, "same": True, "errors": []})
+
+
 if __name__ == "__main__":
     unittest.main()

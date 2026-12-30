@@ -130,11 +130,15 @@ export function combinedView(app, { getSource, onFiles }) {
                                                  : `background:${colorOf(i)}` });
   }
 
+  let chipsShown = null;           // what the chips show: they are made again only when it changes
   function showChips() {
     const byKey = new Map(((view && view.traces) || []).map((x) => [`${x.board}:${x.ch}`, x]));
+    const whys = traces.map(([b, c]) => { const v = byKey.get(`${b}:${c}`); return v && !v.present ? v.why : ""; });
+    const key = JSON.stringify([traces, whys, traces.map(([b]) => boardName(b))]);
+    if (key === chipsShown) return;      // the same chips (E5: made anew twice a second, a click on × could be lost)
+    chipsShown = key;
     clear(chips, traces.length ? traces.map(([b, c], i) => {
-      const v = byKey.get(`${b}:${c}`);
-      const why = v && !v.present ? v.why : "";
+      const why = whys[i];
       const name = `${boardName(b)} · ch${c}`;
       return h("span.comb-chip", { title: why ? `${name}: ${t(why)}` : `ch${10000 + 10 * b + c}${i === 0 ? ` · ${t("the reference")}` : ""}`, class: why ? "muted" : "" },
                swatch(i), name,
