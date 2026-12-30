@@ -19,6 +19,7 @@
 #                    analysis scripts), for the default program paths; the service gets it as
 #                    XIAOLAB_DAQ_WORKSPACE. Default: the installed service's, else the folder above this one
 #                    if ad9694daqtrigchain is there
+#   --force          build and restart the service even while a run sequence is going (see below)
 #
 # The service restarts the server when it crashes and at boot. A run goes on when the server restarts
 # (KillMode=process: testDAQ is not stopped with the server), so building again during a run is safe.
@@ -33,17 +34,29 @@
 set -euo pipefail
 umask 022                                       # every user can read and run the build
 src="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+test_root="${XIAOLAB_BUILD_TEST:-}"             # empty: this computer (the tests only: see below)
 name=XIAOLAB_DAQ_WEB
-bin_dir=/usr/local/bin
+bin_dir="$test_root/usr/local/bin"
 make_link=1
 command=xiaolab-daq-web
-service=1 service_user="" port="" admin="" unit_dir=/etc/systemd/system workspace=""
+service=1 service_user="" port="" admin="" unit_dir="$test_root/etc/systemd/system" workspace=""
 unit_name=xiaolab-daq-web.service
 python="${PYTHON:-/usr/bin/python3}"
 marker="XIAOLAB DAQ GUI build"                  # first line of BUILD_INFO: only such folders are replaced
+systemctl=systemctl
+force=0                                         # --force: build also while a run sequence is going
 
 fail() { echo "build.sh: $*" >&2; exit 1; }
 is_build() { [ -f "$1/BUILD_INFO" ] && [ "$(head -n 1 "$1/BUILD_INFO")" = "$marker" ]; }
+# The tests (tests/test_d7q6_build.py) run build.sh as a normal user with XIAOLAB_BUILD_TEST=DIR: every place of the
+# computer it uses is then inside DIR (DIR/opt, DIR/usr/local/bin, DIR/etc/systemd/system, DIR/run/systemd/system,
+# the service account's home folder), and DIR/systemctl, a stand-in, answers instead of systemd
+if [ -n "$test_root" ]; then
+    [ "$(id -u)" != 0 ] || fail "XIAOLAB_BUILD_TEST is for the tests, never as root"
+    [ "$test_root" != / ] && [ "$(realpath -e "$test_root" 2>/dev/null)" = "$test_root" ] && [ -x "$test_root/systemctl" ] \
+        || fail "XIAOLAB_BUILD_TEST: $test_root is not the full path of a test folder with a stand-in systemctl"
+    systemctl="$test_root/systemctl"
+fi
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -55,6 +68,7 @@ while [ $# -gt 0 ]; do
         --no-link) make_link=0; shift ;;
         --unit-dir) unit_dir="${2:?--unit-dir needs a folder}"; shift 2 ;;
         --workspace) workspace="${2:?--workspace needs a folder}"; shift 2 ;;
+        --force) force=1; shift ;;
         -h|--help) awk 'NR > 1 && /^#/ {sub(/^# ?/, ""); print; next} NR > 1 {exit}' "$0"; exit 0 ;;
         -*) fail "unknown option $1 (see ./build.sh --help)" ;;
         *) name="$1"; shift ;;
@@ -63,13 +77,18 @@ done
 case "$name" in
     /*) dest="$(realpath -m "$name")" ;;
     */*|.|..|"") fail "FOLDER is a plain name (built in /opt/NAME) or an absolute path, not '$name'" ;;
-    *) dest="$(realpath -m "/opt/$name")" ;;
+    *) dest="$(realpath -m "$test_root/opt/$name")" ;;
 esac
 old="$dest.previous"
 link="$bin_dir/$command"
 unit="$unit_dir/$unit_name"
 systemd=0                                       # really install and restart the service (root, the real place)
-[ "$service" = 1 ] && [ "$unit_dir" = /etc/systemd/system ] && systemd=1
+[ "$service" = 1 ] && [ "$unit_dir" = "$test_root/etc/systemd/system" ] && systemd=1
+if [ -n "$test_root" ]; then                    # a test never writes outside its folder
+    for p in "$dest" "$bin_dir" "$unit_dir"; do
+        case "$(realpath -m "$p")/" in "$test_root"/*) ;; *) fail "XIAOLAB_BUILD_TEST: $p is outside $test_root" ;; esac
+    done
+fi
 
 # ---- checks: nothing is changed before all of them pass ----
 case "$dest/" in "$src"/*) fail "FOLDER must be outside the source folder $src" ;; esac
@@ -83,7 +102,7 @@ if [ "$make_link" = 1 ]; then
     if [ -e "$link" ] && [ ! -L "$link" ]; then fail "$link exists and is not a link; not replacing it"; fi
 fi
 if [ "$service" = 1 ]; then
-    installed="/etc/systemd/system/$unit_name"
+    installed="$test_root/etc/systemd/system/$unit_name"
     if [ -f "$installed" ]; then                # the service keeps its account and port unless given anew
         service_user="${service_user:-$(sed -n 's/^User=//p' "$installed")}"
         port="${port:-$(sed -n 's/.* --port \([0-9]*\).*/\1/p' "$installed")}"
@@ -100,7 +119,7 @@ if [ "$service" = 1 ]; then
     [ "$(id -u "$service_user")" != 0 ] || fail "the server never runs as root: choose a normal account"
     [ -d "$unit_dir" ] && [ -w "$unit_dir" ] || fail "cannot write in $unit_dir: run it with sudo, or --no-service"
     if [ "$systemd" = 1 ]; then
-        [ -d /run/systemd/system ] || fail "this computer does not run systemd: use --no-service"
+        [ -d "$test_root/run/systemd/system" ] || fail "this computer does not run systemd: use --no-service"
     fi
 fi
 port="${port:-8765}"
@@ -110,6 +129,40 @@ if [ -n "$admin" ] && [ "$systemd" != 1 ]; then fail "--admin goes with the serv
 ls "$src"/wheels/*.whl >/dev/null 2>&1 || fail "no packages in $src/wheels: run ./setup.sh first (as your normal user)"
 [ -d "$src/src/xiaolab_daq_gui/web" ] || fail "the code is missing: $src/src/xiaolab_daq_gui/web"
 [ -x "$python" ] || fail "no Python at $python (set PYTHON=...)"
+
+# An install restarts the server, and that must not happen in the middle of a run sequence. While one goes, the file
+# sequence.json in the state folder of the installed service's account says "running" (web/sequence.py; read here
+# as a file, no network). sequence_going prints what goes (nothing: none), and fails when it cannot tell.
+sequence_going() {
+    local owner home
+    owner="$(sed -n 's/^User=//p' "$installed")"
+    home="$(getent passwd "$owner" | cut -d: -f6)" && [ -n "$owner" ] && [ -n "$home" ] \
+        || { echo "no home folder for the service's account '$owner'"; return 1; }
+    "$python" -I - "$test_root$home/.local/state/xiaolab_daq_gui/sequence.json" 2>&1 <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        seq = json.load(f)
+except FileNotFoundError:               # this account never ran a sequence
+    sys.exit()
+except (OSError, ValueError) as err:
+    sys.exit("cannot read %s: %s" % (sys.argv[1], getattr(err, "strerror", None) or err))
+if isinstance(seq, dict) and seq.get("state") == "running":
+    k, n = seq.get("index"), seq.get("labels")
+    print("sequence %s by %s" % (seq.get("id"), seq.get("by"))
+          + (", run %d of %d" % (k + 1, len(n)) if isinstance(k, int) and isinstance(n, list) else ""))
+PY
+}
+if [ "$systemd" = 1 ] && [ -f "$installed" ]; then
+    restart="Installing restarts the server, and that must not happen in the middle of a sequence"
+    if ! going="$(sequence_going)"; then
+        [ "$force" = 1 ] || fail "cannot tell whether a run sequence is going ($going). $restart: look at the Run page, and if no sequence is going there, build again with --force."
+        echo "Note: cannot tell whether a run sequence is going ($going); building anyway (--force)."
+    elif [ -n "$going" ]; then
+        [ "$force" = 1 ] || fail "a run sequence is going ($going). $restart: wait until it has ended, or end it on the Run page (Stop after this run, or Stop), then build again; or build now anyway with --force."
+        echo "Note: a run sequence is going ($going); building anyway (--force): the server restarts in the middle of it."
+    fi
+fi
 
 # the git version of this folder, read only: as root, git may read this folder of another user
 # (safe.directory) but must not write into it (no index refresh: --no-optional-locks)
@@ -229,11 +282,11 @@ UNIT
     chmod 644 "$tmp_unit"
     mv "$tmp_unit" "$unit"
     if [ "$systemd" = 1 ]; then
-        systemctl daemon-reload
-        systemctl enable "$unit_name" >/dev/null 2>&1
-        systemctl restart "$unit_name"
+        "$systemctl" daemon-reload
+        "$systemctl" enable "$unit_name" >/dev/null 2>&1
+        "$systemctl" restart "$unit_name"
         sleep 2
-        if systemctl is-active --quiet "$unit_name"; then
+        if "$systemctl" is-active --quiet "$unit_name"; then
             echo "The service $unit_name runs (as $service_user, port $port)."
         else
             echo "build.sh: the service did not start; see: sudo systemctl status $unit_name; sudo journalctl -u $unit_name" >&2

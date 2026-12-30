@@ -1,0 +1,226 @@
+"""build.sh in a test folder (card D7Q6, the check of 2026-12-30: 1.1, 1.2, 1.8, and the sentences about building
+during a run). build.sh runs as a normal user with XIAOLAB_BUILD_TEST=DIR: every place of the computer it uses is
+then inside DIR, and DIR/systemctl, a stand-in, answers instead of systemd: its restart runs the service's ExecStart
+once, and the stand-in package prints its version and where its Python environment is. The source folder is a
+stand-in too: a copy of build.sh and run_web.sh with a small package; its Python makes the environment without pip,
+and the pip put there installs nothing (it notes which version the install folder holds at that moment).
+
+Never as root, and never with a build.sh without the test mode: then the tests do not run it at all."""
+
+import json
+import os
+import pwd
+import shutil
+import subprocess
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TMP = os.environ.get("XIAOLAB_DAQ_TEST_TMP", os.path.join(ROOT, ".test_tmp"))
+ME = pwd.getpwuid(os.getuid())          # the service account in the tests: build.sh refuses root
+
+SYSTEMCTL = r'''#!/usr/bin/python3 -I
+"""Stand-in for systemctl in the build.sh tests: notes every call in systemctl.log. restart runs the unit's
+ExecStart once (the stand-in package prints its version and its environment); is-active: that run printed a
+version that is not in the file fails_to_start."""
+import os, re, subprocess, sys
+here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, "systemctl.log"), "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+if sys.argv[1] == "restart":
+    with open(os.path.join(here, "etc", "systemd", "system", sys.argv[2])) as f:
+        cmd = re.search(r"^ExecStart=(.*)$", f.read(), re.M).group(1).split()
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout.strip()
+    with open(os.path.join(here, "systemctl.log"), "a") as f:
+        f.write("started: " + out + "\n")
+    with open(os.path.join(here, "running"), "w") as f:
+        f.write(out)
+elif sys.argv[1] == "is-active":
+    try:
+        with open(os.path.join(here, "running")) as f:
+            version = (f.read().split() or [""])[0]
+        with open(os.path.join(here, "fails_to_start")) as f:
+            broken = f.read().split()
+    except FileNotFoundError:
+        broken = []
+    sys.exit(0 if version and version not in broken else 3)
+'''
+
+PYTHON = r'''#!/bin/sh
+# stand-in for /usr/bin/python3: the environment is made without pip and gets the stand-in pip; all else is python3
+if [ "$1" = -m ] && [ "$2" = venv ]; then
+    shift 2
+    for env; do :; done
+    /usr/bin/python3 -m venv --without-pip "$@" || exit 1
+    lib="$("$env/bin/python" -I -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" || exit 1
+    mkdir -p "$lib/pip" && touch "$lib/pip/__init__.py" && cp "$(dirname "$0")/pip_main.py" "$lib/pip/__main__.py"
+    exit
+fi
+exec /usr/bin/python3 "$@"
+'''
+
+PIP = '''"""Stand-in for pip in the build.sh tests: installs nothing, notes the version the install folder holds now, and
+fails if the file pip_fails is in the test folder."""
+import os, sys
+top = os.environ["XIAOLAB_BUILD_TEST"]
+try:
+    with open(os.path.join(top, "opt", "XIAOLAB_DAQ_WEB", "BUILD_INFO")) as f:
+        seen = f.read().splitlines()[1].split()[1]
+except (OSError, IndexError):
+    seen = "nothing"
+with open(os.path.join(top, "pip.log"), "a") as f:
+    f.write(seen + "\\n")
+sys.exit(1 if os.path.exists(os.path.join(top, "pip_fails")) else 0)
+'''
+
+PACKAGE = {
+    "__init__.py": '"""Stand-in package for the build.sh tests."""\nimport sys, types\n\n__version__ = "{version}"\n'
+                   'for _name in ("uproot", "aiohttp"):         # build.sh checks that they load; not here\n'
+                   '    sys.modules.setdefault(_name, types.ModuleType(_name))\n',
+    "web/__init__.py": "",
+    "web/__main__.py": "import sys\n\nimport xiaolab_daq_gui\n\nprint('v' + xiaolab_daq_gui.__version__, sys.prefix)\n",
+    "web/server.py": "from pathlib import Path\n\nSTATIC = Path(__file__).parent / 'static'\n\n\n"
+                     "def create_app():\n    pass\n",
+    "web/static/index.html": "<!doctype html>\n",
+    "web/static/js/app.js": "\n",
+    "web/static/i18n/zh.json": "{}\n",
+    "web/static/vendor/uplot/uPlot.iife.min.js": "\n",
+}
+
+
+def write(path, text, mode=None):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+    if mode is not None:
+        os.chmod(path, mode)
+
+
+def read(path):
+    with open(path) as f:
+        return f.read()
+
+
+class BuildScriptTests(unittest.TestCase):
+    def setUp(self):
+        if os.geteuid() == 0:
+            self.skipTest("the build.sh tests never run as root")
+        self.dir = os.path.realpath(os.path.join(TMP, "d7q6_build", self._testMethodName))
+        shutil.rmtree(self.dir, ignore_errors=True)
+        self.sys = os.path.join(self.dir, "sys")            # the computer, for build.sh (XIAOLAB_BUILD_TEST)
+        self.src = os.path.join(self.dir, "source")         # the source folder
+        self.dest = os.path.join(self.sys, "opt", "XIAOLAB_DAQ_WEB")
+        self.unit = os.path.join(self.sys, "etc", "systemd", "system", "xiaolab-daq-web.service")
+        for d in ("opt", "usr/local/bin", "etc/systemd/system", "run/systemd/system"):
+            os.makedirs(os.path.join(self.sys, d))
+        write(os.path.join(self.sys, "systemctl"), SYSTEMCTL, 0o755)
+        write(os.path.join(self.dir, "python3"), PYTHON, 0o755)
+        write(os.path.join(self.dir, "pip_main.py"), PIP)
+        os.makedirs(self.src)
+        for name in ("build.sh", "run_web.sh"):
+            shutil.copy(os.path.join(ROOT, name), self.src)             # with their modes: executable
+        for name in ("README.md", "INSTALL.md", "CHANGELOG.md"):
+            write(os.path.join(self.src, name), "stand-in\n")
+        write(os.path.join(self.src, "requirements.lock"), "# stand-in\nstand-in==1.0\n")
+        write(os.path.join(self.src, "wheels", "stand_in-1.0-py3-none-any.whl"), "")
+        self.version("1.0.0")
+
+    def version(self, version):
+        for name, text in PACKAGE.items():
+            write(os.path.join(self.src, "src", "xiaolab_daq_gui", name), text.replace("{version}", version))
+
+    def build(self, *args, ok=True):
+        """build.sh of the stand-in source folder, in the test mode; ok: whether it must succeed"""
+        script = os.path.join(self.src, "build.sh")
+        if "XIAOLAB_BUILD_TEST" not in read(script):
+            self.fail("this build.sh has no test mode (XIAOLAB_BUILD_TEST): not run")
+        env = dict(os.environ, XIAOLAB_BUILD_TEST=self.sys, PYTHON=os.path.join(self.dir, "python3"),
+                   PATH=self.sys + os.pathsep + os.environ["PATH"])     # the stand-in systemctl also comes first
+        p = subprocess.run([script, *args], env=env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(p.returncode == 0, ok, f"build.sh {' '.join(args)}: exit {p.returncode}\n"
+                                                f"{p.stdout}{p.stderr}")
+        return p
+
+    def installed(self):
+        """the version in the install folder (None: none there)"""
+        try:
+            return read(os.path.join(self.dest, "BUILD_INFO")).splitlines()[1].split()[1]
+        except OSError:
+            return None
+
+    def started(self):
+        """what each restart started: 'vVERSION PREFIX-OF-ITS-ENVIRONMENT'"""
+        try:
+            lines = read(os.path.join(self.sys, "systemctl.log")).splitlines()
+        except FileNotFoundError:
+            return []
+        return [line[len("started: "):] for line in lines if line.startswith("started: ")]
+
+    def opt(self):
+        return sorted(os.listdir(os.path.join(self.sys, "opt")))
+
+    def sequence(self, **seq):
+        """the sequence file in the service account's state folder, as web/sequence.py writes it"""
+        path = os.path.join(self.sys + ME.pw_dir, ".local", "state", "xiaolab_daq_gui", "sequence.json")
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        write(path, json.dumps(seq), 0o600)
+        return path
+
+    def test_build_sh_in_a_test_folder(self):
+        """The test mode: a first install and an update stay inside the test folder, and systemd's part is the
+        stand-in's: the service started each new build, from its install folder."""
+        self.build("--service-user", ME.pw_name)
+        self.assertEqual(self.installed(), "v1.0.0")
+        unit = read(self.unit)
+        self.assertIn(f"\nUser={ME.pw_name}\n", unit)
+        self.assertIn(f"\nExecStart={self.dest}/run_web.sh serve --host 127.0.0.1 --port 8765\n", unit)
+        self.assertEqual(os.readlink(os.path.join(self.sys, "usr", "local", "bin", "xiaolab-daq-web")),
+                         self.dest + "/run_web.sh")
+        self.assertEqual(self.started(), [f"v1.0.0 {self.dest}/SJTU_XIAOLAB"])
+        self.version("1.0.1")
+        self.build()                                    # the account and the port from the installed service
+        self.assertEqual(self.installed(), "v1.0.1")
+        self.assertEqual(self.started(), [f"v1.0.0 {self.dest}/SJTU_XIAOLAB", f"v1.0.1 {self.dest}/SJTU_XIAOLAB"])
+        self.assertEqual(self.opt(), ["XIAOLAB_DAQ_WEB"])
+
+    def test_build_sh_test_mode_stays_inside(self):
+        """In the test mode build.sh refuses every folder outside the test folder, before it changes anything."""
+        outside = os.path.join(self.dir, "outside")
+        os.makedirs(outside)
+        for args in ([outside + "/XIAOLAB_DAQ_WEB"], ["--bin-dir", outside], ["--unit-dir", outside]):
+            p = self.build("--service-user", ME.pw_name, *args, ok=False)
+            self.assertIn("is outside " + self.sys, p.stderr)
+        self.assertEqual((os.listdir(outside), self.opt(), self.started()), ([], [], []))
+
+    def test_1_1_no_install_during_a_sequence(self):
+        """1.1: while a run sequence is going, build.sh refuses and says what to do (an install restarts the server,
+        in the middle of the sequence), also when it cannot tell; --force builds anyway; after the sequence it
+        builds as usual."""
+        self.build("--service-user", ME.pw_name)
+        going = dict(id="20261230_200000", by="alice", state="running", index=4, labels=["repeat"] * 40, runs=[])
+        path = self.sequence(**going)
+        self.version("1.0.1")
+        p = self.build(ok=False)
+        self.assertIn("a run sequence is going (sequence 20261230_200000 by alice, run 5 of 40)", p.stderr)
+        for what in ("wait until it has ended", "Stop after this run", "--force"):
+            self.assertIn(what, p.stderr)
+        self.assertEqual((self.installed(), len(self.started()), self.opt()), ("v1.0.0", 1, ["XIAOLAB_DAQ_WEB"]))
+        os.chmod(path, 0)                                       # it cannot tell: refused too
+        p = self.build(ok=False)
+        self.assertIn("cannot tell whether a run sequence is going", p.stderr)
+        self.assertIn("--force", p.stderr)
+        os.chmod(path, 0o600)
+        write(path, '{"state": "runn')                          # cut off
+        self.assertIn("cannot tell whether a run sequence is going", self.build(ok=False).stderr)
+        self.assertEqual((self.installed(), len(self.started())), ("v1.0.0", 1))
+        self.sequence(**going)
+        p = self.build("--force")                               # built and restarted anyway, with a note
+        self.assertIn("a run sequence is going", p.stdout)
+        self.assertEqual((self.installed(), len(self.started())), ("v1.0.1", 2))
+        self.sequence(**dict(going, state="finished", ended=1767100000.0))     # it has ended: built as usual
+        self.version("1.0.2")
+        self.build()
+        self.assertEqual(self.installed(), "v1.0.2")
+
+
+if __name__ == "__main__":
+    unittest.main()

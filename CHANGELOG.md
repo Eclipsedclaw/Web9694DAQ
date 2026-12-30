@@ -8,6 +8,11 @@ the new version.
 
 ## Unreleased
 
+## v1.0.53 (2026-12-31)
+
+- build.sh refuses during a run sequence (1.1): build.sh refuses to install while a run sequence is going, and says what to do; --force builds anyway (before, an install ended a running sequence without a word)
+- For its tests, build.sh can run in a test folder (XIAOLAB_BUILD_TEST), never on the real system
+
 ## v1.0.52 (2026-12-31)
 
 - Run page build errors stop their timers (2.10): a Run page whose build fails stops the live panel's timer and the plot it had started, so reconnects no longer pile up hidden plot panels
