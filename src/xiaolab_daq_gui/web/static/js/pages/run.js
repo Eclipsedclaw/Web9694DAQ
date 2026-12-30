@@ -22,6 +22,9 @@ const TARGETS = [["threshold", T("threshold of every read-out channel (ADC count
 // the ends of a sequence after a server restart, as sequence.py writes them (shown in the page's language)
 const SEQ_ENDS = [T("interrupted: the server restarted"), T("interrupted: the computer restarted"),
                   T("interrupted: the server restarted, and it is not known whether the computer restarted")];
+// "Write the .dat file" off: a run of the hardware keeps no data, it is only shown; asked before a start (K1)
+const NO_DATA_RUN = T('"Write the .dat file" is off: this run keeps no data, it is only shown live.');
+const NO_DATA_SEQ = T('"Write the .dat file" is off: the runs of this sequence keep no data, they are only shown live.');
 
 function fmtRate(v) {
   if (v === null || v === undefined) return "—";
@@ -371,6 +374,16 @@ function buildRunPage(root, app, started) {
     try { await post("/api/links/check"); } catch (err) { fail(err); }
   }
 
+  // a start that keeps no data is refused unless the request says it was asked (display_only_ok): the page asks
+  // here when the server's configuration has writing off and the page did not ask (K1); undefined: not started
+  async function startPost(path, data, what) {
+    try { return await post(path, data); } catch (err) {
+      if (data.display_only_ok || err.status !== 409 || !err.data || err.data.ask !== "display_only") throw err;
+    }
+    if (!(await confirmDialog(t("Start without keeping data?"), [what], t("Start without keeping data"), "danger"))) return undefined;
+    return post(path, { ...data, display_only_ok: true });
+  }
+
   async function startRun() {
     let p;
     try { p = await get("/api/run/preview"); } catch (err) { fail(err); return; }
@@ -388,19 +401,22 @@ function buildRunPage(root, app, started) {
       h("dt", t("Raw data")), h("dd.mono.small", p.display_only ? t("shown live, not kept") : p.simulator
         ? t("in the run folder (simulator)") : p.raw_folder || t("not written")),
       p.free_bytes !== null ? [h("dt", t("Free there")), h("dd", fmtBytes(p.free_bytes))] : null);
+    const noData = p.display_only && !p.simulator;
     const noteBox = h("textarea.input.note-input", { rows: "3", maxlength: "4000", "aria-label": t("Note for this run") });
     noteBox.value = app.state.config.note || "";
     const lines = [facts,
       h("div.field", h("label", t("Note for this run: kept with its configuration, in the run folder and next to its data files")), noteBox),
       p.simulator ? h("div.notice.info", icon("info"), t("SIMULATOR: no hardware is used")) : null,
+      noData ? h("div.notice.warn", icon("alert"), t(NO_DATA_RUN)) : null,
       p.need_bytes && p.free_bytes !== null && p.free_bytes < p.need_bytes
         ? h("div.notice.warn", icon("alert"), t("WARNING: about {gb} GB are needed at 1.3 triggers per second", { gb: (p.need_bytes / 1e9).toFixed(1) })) : null,
       p.converting ? h("div.notice", icon("info"), t("The ROOT conversion of the last run goes on during this run ({n} file(s) left).", { n: p.converting })) : null,
       ...p.warnings.map((w) => h("div.notice.warn", icon("alert"), `${w.where}: ${w.message}`))];
-    if (!(await confirmDialog(t("Start a run of {t} s on {n} boards?", { t: p.runtime, n: p.boards }), lines, t("Start run")))) return;
+    if (!(await confirmDialog(t("Start a run of {t} s on {n} boards?", { t: p.runtime, n: p.boards }), lines,
+                              noData ? t("Start without keeping data") : t("Start run"), noData ? "danger" : "primary"))) return;
     try {
-      await post("/api/run/start", { note: noteBox.value });
-      toast(t("Run started"), "ok");
+      const r = await startPost("/api/run/start", { note: noteBox.value, display_only_ok: noData }, t(NO_DATA_RUN));
+      if (r !== undefined) toast(t("Run started"), "ok");
     } catch (err) { fail(err); }
   }
 
@@ -565,7 +581,8 @@ function buildRunPage(root, app, started) {
       return out;
     }
     const body = h("div.stack",
-      app.state.settings.values.use_simulator ? h("div.notice.info", icon("info"), t("SIMULATOR: no hardware is used")) : null,
+      app.state.settings.values.use_simulator ? h("div.notice.info", icon("info"), t("SIMULATOR: no hardware is used"))
+        : !g.writeRawFile ? h("div.notice.warn", icon("alert"), t(NO_DATA_SEQ)) : null,
       h("p.hint", { style: "margin:0" }, t("Runs of the configuration one after the other, each stopping at its run time; every run gets its own folder and data files, and a line after its note that names the step. The configuration being edited is not changed.")),
       h("div.row", kindSeg, h("span.label", t("each run")), num("duration_s", 1, 65535, t("each run")), h("span.text2", t("s"))),
       repeatBox, scanBox,
@@ -586,7 +603,7 @@ function buildRunPage(root, app, started) {
     showKind();
     const go = await dialog({ title: t("Run sequence"), body, wide: true,
                               actions: [{ label: t("Cancel"), value: false }, { label: t("Start the sequence"), kind: "primary", icon: "run",
-                                          run: async () => { await post("/api/sequence/start", spec()); return true; } }] });
+                                          run: async () => ((await startPost("/api/sequence/start", spec(), t(NO_DATA_SEQ))) === undefined ? undefined : true) }] });
     store("seq.last", JSON.stringify(st));
     if (go) toast(t("The sequence started"), "ok");
   }

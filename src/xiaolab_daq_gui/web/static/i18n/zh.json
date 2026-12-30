@@ -1,4 +1,6 @@
 {
+ "\"Write the .dat file\" is off: the runs of this sequence keep no data, they are only shown live.": "“写入 .dat 文件”已关闭：本序列的各次运行都不保存任何数据，只实时显示。",
+ "\"Write the .dat file\" is off: this run keeps no data, it is only shown live.": "“写入 .dat 文件”已关闭：本次运行不保存任何数据，只实时显示。",
  "\"short\", \"all\", or numbers such as 0,2,5-7": "\"short\"（短波形）、\"all\"（全部），或触发编号，如 0,2,5-7",
  "(not saved)": "（未保存）",
  "(you)": "（你）",
@@ -336,6 +338,8 @@
  "Start run": "开始运行",
  "Start the means and the histograms again": "重新开始平均和直方图",
  "Start the sequence": "开始序列",
+ "Start without keeping data": "开始（不保存数据）",
+ "Start without keeping data?": "不保存数据就开始？",
  "Starting": "正在启动",
  "State": "状态",
  "Stop": "停止",

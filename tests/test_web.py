@@ -667,7 +667,8 @@ class KillTests(WebTestCase):
         old, runs_module.KILL_AFTER_S = runs_module.KILL_AFTER_S, 0.5
         others, runs_module.running_programs = runs_module.running_programs, lambda names: []   # a real testDAQ of
         try:                                                                                 # the lab may be running
-            r = await self.client.post("/api/run/start", headers=CHANGE)
+            r = await self.client.post("/api/run/start", json={"display_only_ok": True},  # the built-in configuration
+                                       headers=CHANGE)                                  # writes no .dat file (K1)
             self.assertEqual(r.status, 200, await r.text())
 
             async def trapped():            # the script prints only after its trap is set (slow under load)

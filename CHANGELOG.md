@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.59 (2026-12-31)
+
+- Asks before runs that keep no data (K1): before a run or a run sequence starts with "Write the .dat file" off, the page asks whether runs that keep no data are meant (on 12-28 a sequence started so, and for minutes nobody saw that it recorded nothing); the server refuses such a start without that answer
+
 ## v1.0.58 (2026-12-31)
 
 - Sequence goes on after a server restart (1.1): after a restart of the page's server, a run sequence goes on by itself, as you chose in D7Q6; after a restart of the computer it ends as interrupted (the setup may be off then), and the Run page shows that in warning colour (before, every restart ended a sequence silently)
