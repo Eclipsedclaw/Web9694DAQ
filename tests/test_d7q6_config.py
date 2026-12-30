@@ -145,6 +145,41 @@ class RunFolderConfTests(WebTestCase):
         self.assertEqual(os.listdir(dat), [os.path.basename(conf)])              # nothing made inside the run
 
 
+class RunRecordSaveTests(WebTestCase):
+    """1.9 (B3): Save protected NAME.conf only while NAME.dat or NAME.root lay next to it; the .root goes to
+    runNNNNN/root and the .dat is purged after a day or more, and Save then wrote over the run's record (its "ended"
+    line and its note's history)."""
+
+    async def test_1_9_no_save_into_a_run_folder(self):
+        await self.login("oper1")
+        dat = os.path.join(self.root, "raw", "run00470", "dat")
+        os.makedirs(dat)
+        record = os.path.join(dat, "run00470_file0000_20261228_183637.conf")    # its .dat purged, its .root elsewhere
+        with open(LAB_CONF, encoding="utf-8") as f:
+            text = f.read().replace("/data/DAQ_yy_data/raw/run00470/dat", dat)
+        with open(record, "w", encoding="utf-8") as f:
+            f.write(text)
+        for path in (record, os.path.join(dat, "new.conf"), os.path.join(self.root, "raw", "run00470", "x.conf")):
+            got = await (await self.client.get("/api/config/target", params={"path": path})).json()
+            self.assertFalse(got["ok"], path)                                     # Save as… does not start there
+            self.assertIn("the folder of run run00470", got["why"])
+            r = await self.client.post("/api/config/save", json={"path": path}, headers=CHANGE)
+            self.assertEqual(r.status, 400, path)
+        r = await self.client.post("/api/config/open", json={"path": record}, headers=CHANGE)   # as in the report:
+        self.assertEqual(r.status, 200, await r.text())                          # opened, a threshold changed, Save
+        c = await r.json()
+        c["config"]["boards"][0]["thresholds"][0] = 450
+        self.assertEqual((await self.client.put("/api/config", json={"config": c["config"]}, headers=CHANGE)).status, 200)
+        r = await self.client.post("/api/config/save", json={}, headers=CHANGE)
+        self.assertEqual(r.status, 400, await r.text())
+        with open(record, encoding="utf-8") as f:
+            self.assertEqual(f.read(), text)                                      # the run's record as it was
+        self.assertEqual(os.listdir(dat), [os.path.basename(record)])
+        r = await self.client.post("/api/config/save", json={"path": os.path.join(self.root, "raw", "template.conf")},
+                                   headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())                          # beside the run folders: as before
+
+
 def in_time(test, fn, *args):
     """fn(*args) in a thread, at most 5 s; what it returned or raised. A read of a named pipe that waits for a writer
     is let go (a writer opens and closes it) and the test fails."""
