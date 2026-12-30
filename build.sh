@@ -224,6 +224,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP PIPE               # Ctrl-C, kill, a dropped ssh session: clean up too
 echo "Building $dest from $src with $("$python" -V 2>&1)"
+if [ ! -e "$dest" ] && is_build "$old"; then mv -T "$old" "$dest"; fi   # an install cut off between its two moves
 rm -rf "$old" "$new"                            # left by an install that was cut off (checked above: builds)
 mkdir "$new"
 created=1
