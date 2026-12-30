@@ -242,6 +242,11 @@ export function runPage(root, app) {
       result.appendChild(h("div.notice.info", icon("info"), t("Stop sent (SIGTERM) by {name}: testDAQ ends the run at its next check.",
                                                               { name: r.stopped_by || "?" })));
     }
+    if (!active && r && r.unfollowed) {       // a testDAQ of the server before that this one cannot follow (2.4)
+      const u = r.unfollowed;
+      result.appendChild(h("div.notice.warn", icon("alert"), t("The run {run} of the server before the restart cannot be followed ({why}). Its testDAQ (pid {pid}) goes on without this page, which cannot stop it; it ends at its run time.",
+                                                               { run: basename(u.run_dir), why: u.why, pid: u.pid ?? "?" })));
+    }
     result.classList.toggle("hidden", !result.childElementCount);
     // the note: of the run going, else the one the next run gets
     const note = active ? r.note || "" : app.state.config.note || "";

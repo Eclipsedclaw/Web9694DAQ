@@ -332,5 +332,60 @@ class CurrentRecordTests(WebTestCase):
         self.assertIn(problem, summary["errors"])
 
 
+
+class UnfollowedRunTests(WebTestCase):
+    """2.4 (C11): a server that could not read the run's testdaq.conf after a restart gave up without a word: the Run
+    page showed no run while Start was refused ("testDAQ is running already"), and for a run without the .dat file the
+    start-up cleanup deleted the folder testDAQ wrote into. Now the activity and the Run page say so, and that folder
+    is kept until the testDAQ ends; then it goes, with the run's record."""
+
+    async def test_conf_unreadable_after_restart(self):
+        g = self.station.cfg.global_config
+        g.daqruntime, g.writeRawFile = 8, 0             # shown live only: testDAQ writes into the server's folder
+        await self.login("oper1")
+        r = await self.client.post("/api/run/start", headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        run_dir = (await r.json())["run_dir"]
+
+        async def running():
+            return (await self.run_state()).get("phase") == "running"
+        await self.wait(running, 30, "the run start")
+        display = self.station.runs.active.display_dir
+        self.assertTrue(os.path.isdir(display))
+        await self.client.close()                       # the server stops; testDAQ goes on
+        os.rename(os.path.join(run_dir, "testdaq.conf"), os.path.join(run_dir, "testdaq.conf.away"))
+        self.client = await self.start_server()
+        await self.login("oper1")
+        state = await self.run_state()
+        unfollowed = state.get("unfollowed") or {}
+        self.assertEqual(unfollowed.get("run_dir"), run_dir, state)
+        self.assertFalse(state["active"])
+        self.assertIn("testdaq.conf cannot be read", unfollowed["why"])
+        said = [e["detail"] for e in self.station.activity_log
+                if e["action"] == "could not follow the run of the server before"]
+        self.assertTrue(said and said[-1].startswith(run_dir), said)
+        self.assertTrue(os.path.isdir(display))         # testDAQ still writes there
+
+        async def ended():
+            return (await self.run_state()).get("unfollowed") is None
+        await self.wait(ended, 30, "the end of the run no server followed")
+        self.assertFalse(os.path.exists(display))
+        self.assertFalse(os.path.exists(self.station.state_dir / "current_run.json"))
+        self.assertIn("the run the server could not follow has ended", [e["action"] for e in self.station.activity_log])
+
+
+class UnfollowedPartsTests(unittest.TestCase):
+    def test_older_parts_go(self):
+        """2.4: while no server reads them, the parts an unfollowed testDAQ has finished are deleted (the live view
+        would have; else they fill the disk); the newest, which testDAQ writes, stays."""
+        d = folder("unfollowed_parts")
+        for k, name in enumerate(["run00000_file0002_x.dat", "run00000_file0000_x.dat", "run00000_file0001_x.dat"]):
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(b"part")
+            os.utime(os.path.join(d, name), (1000 + 10 * k, 1000 + 10 * k))
+        runs_module.drop_old_parts(d)
+        self.assertEqual(os.listdir(d), ["run00000_file0001_x.dat"])
+
+
 if __name__ == "__main__":
     unittest.main()

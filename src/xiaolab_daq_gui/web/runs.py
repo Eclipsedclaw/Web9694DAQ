@@ -243,6 +243,18 @@ def remove_folder(path: str) -> str:
     return ""
 
 
+def drop_old_parts(folder: str) -> None:
+    """Deletes the parts in folder but the newest, which testDAQ writes: those of a run without the .dat file that no
+    server follows (2.4). No one reads them, and the live view, which would have deleted them, is not there."""
+    with contextlib.suppress(OSError):
+        with os.scandir(folder) as entries:
+            parts = sorted((e.stat(follow_symlinks=False).st_mtime_ns, e.name, e.path) for e in entries
+                           if e.name.endswith(".dat") and e.is_file(follow_symlinks=False))
+        for _, _, path in parts[:-1]:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(path)
+
+
 class RunManager:
     def __init__(self, station):
         self.station = station
@@ -258,6 +270,8 @@ class RunManager:
         self._sent_stats_seq = -1
         self._last_publish = 0.0
         self._last_stats: dict | None = None
+        self.unfollowed: dict | None = None         # the run of the server before, when it could not be followed (2.4)
+        self._unfollowed_checked = 0.0
 
     # ---- before a run ----
     def preview(self, cfg: DaqConfig | None = None, simulator: bool | None = None) -> dict:
@@ -513,6 +527,8 @@ class RunManager:
         """Called every 0.2 s: new lines of the log, new waveforms, the end of the run."""
         a = self.active
         if a is None:
+            if self.unfollowed is not None and time.monotonic() - self._unfollowed_checked >= 1.0:
+                await self._watch_unfollowed()
             return
         self._read_log(a)
         now = time.time()
@@ -917,24 +933,28 @@ class RunManager:
 
     def reattach(self) -> None:
         """Follow the run a server before this one started, if there is one. Nothing in its records can stop the
-        server from starting (L10: systemd started it again and again)."""
+        server from starting (L10: systemd started it again and again); a run that cannot be followed is said (2.4)."""
         try:
             self._reattach()
         except Exception as err:            # its folder or records are not what they should be: said, and left
             self.active = None
-            self.station.activity("server", "could not follow the run of the server before", repr(err)[:300])
+            self._not_followed(str(err) if isinstance(err, RunError) else repr(err)[:300])
 
     def _reattach(self) -> None:
         try:
             with open(self._current_file(), encoding="utf-8") as f:
                 info = json.load(f)
-            run_dir = info["run_dir"]
-            cfg, _ = load_config(os.path.join(run_dir, "testdaq.conf"))
-        except (OSError, ValueError, KeyError, TypeError):
+        except FileNotFoundError:           # no run was going (a record that cannot be read: reattach() says so)
             return
-        if os.path.exists(os.path.join(run_dir, "run.json")):
+        run_dir = info["run_dir"]
+        if os.path.exists(os.path.join(run_dir, "run.json")):     # it has ended, and has its record
             os.remove(self._current_file())
             return
+        conf = os.path.join(run_dir, "testdaq.conf")
+        try:
+            cfg, _ = load_config(conf)
+        except (OSError, ConfigError) as err:   # this was given up without a word (2.4, C11)
+            raise RunError(f"{conf} cannot be read: {getattr(err, 'strerror', None) or err}") from err
         a = Active(run_dir, cfg, info.get("command", []), info.get("started", time.time()), info.get("started_by", ""),
                    bool(info.get("simulator")), int(info.get("wrapper_pid") or 0), OutputParser(cfg), LiveStats(cfg),
                    reattached=True, note=info.get("note") or "", note_suffix=str(info.get("note_suffix") or ""),
@@ -949,14 +969,61 @@ class RunManager:
         self._begin(a)
         self.station.activity("server", "found a run going after a restart and follows it again", run_dir)
 
+    def _not_followed(self, why: str) -> None:
+        """The run of the server before cannot be followed: said in the activity and, while its testDAQ goes, on the
+        Run page; the folder its parts go to (a run without the .dat file) stays until it ends (2.4, C11: it was given
+        up without a word, the page showed no run while Start was refused, and the start-up cleanup deleted that
+        folder)."""
+        try:
+            with open(self._current_file(), encoding="utf-8") as f:
+                info = json.load(f)
+        except (OSError, ValueError):
+            info = None
+        run_dir = info.get("run_dir") if isinstance(info, dict) else None
+        if isinstance(run_dir, str) and run_dir:
+            wrapper = info.get("wrapper_pid")
+            self.unfollowed = {"run_dir": run_dir, "display_dir": str(info.get("display_dir") or ""),
+                               "wrapper_pid": wrapper if isinstance(wrapper, int) else 0, "why": why,
+                               "pid": self._read_int(os.path.join(run_dir, "testdaq.pid"))}
+        self.station.activity("server", "could not follow the run of the server before",
+                              f"{run_dir if isinstance(run_dir, str) else '?'}: {why}")
+
+    async def _watch_unfollowed(self) -> None:
+        """A testDAQ of the server before that this one cannot follow (2.4): while it goes, the parts it has finished
+        are deleted (no one reads them, and they would fill the disk); once it has ended, its folder and record go."""
+        self._unfollowed_checked = time.monotonic()
+        u = self.unfollowed
+        run_dir = u["run_dir"]
+        if (pid_runs(u["wrapper_pid"], os.path.join(run_dir, "testdaq.pid"))
+                or pid_runs(self._read_int(os.path.join(run_dir, "testdaq.pid")), os.path.join(run_dir, "testdaq.conf"))):
+            if u["display_dir"]:
+                await asyncio.to_thread(drop_old_parts, u["display_dir"])
+            return
+        self.unfollowed = None
+        problem = await asyncio.to_thread(remove_folder, u["display_dir"]) if u["display_dir"] else ""
+        try:                                # its record, unless a run started since has put its own there
+            with open(self._current_file(), encoding="utf-8") as f:
+                named = json.load(f).get("run_dir")
+            if named == run_dir:
+                os.remove(self._current_file())
+        except (OSError, ValueError, AttributeError):
+            pass
+        self.station.activity("server", "the run the server could not follow has ended",
+                              run_dir + (f"; {problem}" if problem else ""))
+        self.publish_state()
+
     def clean_display_dirs(self) -> None:
-        """Deletes the parts of runs without the .dat file that ended while no server watched (not the run going)."""
+        """Deletes the parts of runs without the .dat file that ended while no server watched: not those of the run
+        going or of a run whose testDAQ goes on unfollowed (2.4), and none while the record of the run going cannot
+        be read (the folder it names is not known)."""
+        if self.active is None and self.unfollowed is None and os.path.exists(self._current_file()):
+            return
         root = os.path.join(self.station.state_dir, DISPLAY_FOLDER)
-        going = self.active.display_dir if self.active else ""
+        keep = {self.active.display_dir if self.active else "", self.unfollowed["display_dir"] if self.unfollowed else ""}
         with contextlib.suppress(OSError):
             for name in os.listdir(root):
                 path = os.path.join(root, name)
-                problem = "" if path == going else remove_folder(path)
+                problem = "" if path in keep else remove_folder(path)
                 if problem:
                     self.station.activity("server", "could not delete the parts of a run shown live only", problem)
 
@@ -989,10 +1056,13 @@ class RunManager:
         return out
 
     def snapshot(self, full: bool = False) -> dict:
-        """The run for the page: the one going, or else the last one. full: with the whole bandwidth series."""
+        """The run for the page: the one going, or else the last one (and a testDAQ of the server before that this one
+        cannot follow, 2.4). full: with the whole bandwidth series."""
         a = self.active
         if a is None:
-            return {"active": False, "last": self.last}
+            u = self.unfollowed
+            return {"active": False, "last": self.last,
+                    "unfollowed": {k: u[k] for k in ("run_dir", "why", "pid")} if u else None}
         out = self._snapshot(a)
         if full:
             out["bandwidth_series"] = a.bandwidth
