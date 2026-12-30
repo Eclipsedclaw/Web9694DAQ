@@ -414,13 +414,13 @@ class RoleTests(WebTestCase):
         await self.login("view1")
         r = await c.post("/api/links/check", headers={**CHANGE, "Origin": "http://evil.example"})
         self.assertEqual(r.status, 403)                                    # a foreign page cannot act
-        # wrong passwords of a name are tried one at a time, each waiting longer (0.5 s, 1 s, 2 s, ...), also when
-        # they come at once; the right password still signs in afterwards (a name is never locked out)
+        # wrong passwords of a name are checked one at a time, and after one the next try waits (0.5 s, 1 s, 2 s, ...):
+        # tries that come at once are refused (429), not held (2.3, D6); the right password still signs in afterwards
         t0 = time.monotonic()
         wrong = await asyncio.gather(*[c.post("/api/login", json={"name": "view1", "password": "nope-nope"},
                                               headers=CHANGE) for _ in range(3)])
-        self.assertEqual(sorted(r.status for r in wrong), [401, 401, 401])
-        self.assertGreater(time.monotonic() - t0, 3.4)                     # 0.5 + 1 + 2 s, one after the other
+        self.assertEqual(sorted(r.status for r in wrong), [401, 429, 429])
+        self.assertGreater(time.monotonic() - t0, 0.45)                    # the wrong one's answer: after its 0.5 s
         r = await c.post("/api/login", json={"name": "view1", "password": PASSWORD}, headers=CHANGE)
         self.assertEqual(r.status, 200)
 
