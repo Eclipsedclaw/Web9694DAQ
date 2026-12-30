@@ -8,6 +8,14 @@ the new version.
 
 ## Unreleased
 
+## v1.0.90 (2026-12-31)
+
+- Live page controls fixed (E4, E5, E6, E15, E17): a zoomed live histogram stays zoomed (before, its zoom was reset nearly every second when pulses changed the bin width)
+- With Channels… open, and in the Combined view's channel chips, the buttons are no longer made again every second, so a click or the keyboard position is no longer lost (E5)
+- A page in a background tab no longer asks for the live plots every second; it asks at once when shown again (E6)
+- The divider between the plots and the Measure table (and the Configuration page's Check) can be dragged by touch and no longer sticks to the pointer afterwards (E15)
+- "Match within" in the Combined view stays within 1 s, the server's limit; a larger value no longer stops the plot without a word, also after a reload (E17)
+
 ## v1.0.89 (2026-12-31)
 
 - Test suite fixes (F3, F5, F6, F7, F19, F20): the tests never contact the cards (they use a stand-in for ping), and they use their own 8-card configuration, so they give the same result on every computer

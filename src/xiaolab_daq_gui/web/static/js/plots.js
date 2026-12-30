@@ -397,7 +397,7 @@ export class XYPlot {
       cursor: { drag: { x: true, y: false, setScale: false }, points: { show: false }, bind: { dblclick: () => null } },
       hooks: { setCursor: [(u) => self.moved(u)], setSelect: [(u) => self.selected(u)] },
     });
-    opts.axes[0].label = o.xLabel;
+    opts.axes[0].label = () => self.opts.xLabel;      // its text as it is at each drawing: the bin width in it (E4)
     opts.axes[1].label = o.yLabel;
     opts.axes[0].incrs = undefined;
     opts.axes[1].incrs = undefined;
@@ -430,7 +430,9 @@ export class XYPlot {
   set(xs, ys, opts = {}) {
     this.opts = { ...this.opts, ...opts };
     this.data = [Array.from(xs), Array.from(ys)];
-    const sig = JSON.stringify([this.opts.xLabel, this.opts.yLabel, this.opts.stepped]);
+    // the kind of plot (FFT or histogram), not the x axis's text: the histogram's bin width in it changes nearly
+    // every second with pulses, and the plot was made anew with its zoom reset each time (E4)
+    const sig = JSON.stringify([this.opts.yLabel, this.opts.stepped]);
     if (!this.u || sig !== this.sig) {
       if (sig !== this.sig) this.zoomed = null;          // another kind of plot: another x axis
       this.sig = sig;

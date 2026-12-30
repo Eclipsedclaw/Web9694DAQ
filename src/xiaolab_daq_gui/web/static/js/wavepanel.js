@@ -908,8 +908,11 @@ export function wavePanel(app, { onBoard } = {}) {
   showControls();
   enlarge(null);
   setView(viewMode);
-  const timer = setInterval(() => { if (source === "live" && !paused) { if (viewMode === "combined") combo.load(false); else load(false); }
-                                    showAge(); showWaiting(); }, LIVE_PLOT_MS);
+  // live, the newest second once a second; a hidden tab asks for nothing, and asks at once when it is shown again
+  // (E6: every tab left open in the background asked every second, adding to the page server's reading)
+  const poll = () => { if (source === "live" && !paused && !document.hidden) { if (viewMode === "combined") combo.load(false); else load(false); } };
+  const timer = setInterval(() => { poll(); showAge(); showWaiting(); }, LIVE_PLOT_MS);
+  document.addEventListener("visibilitychange", poll);
   // the first data once the panel is on the page (the number of points follows the width of the plots)
   requestAnimationFrame(() => { layout(); if (source === "file") { if (file) openFile(file); } else load(true); });
 
@@ -924,6 +927,6 @@ export function wavePanel(app, { onBoard } = {}) {
       combo.update(type);
     },
     restyle() { cards.forEach((c) => { c.plot.restyle(); c.plot.setRange(range); c.plot.setShow(lines); c.plot.setMouse(mouse); c.plot.setSpan(span); if (c.xy) c.xy.restyle(); }); load(true); combo.restyle(); },
-    unmount() { gone = true; clearInterval(timer); ro.disconnect(); cards.forEach((c) => { c.plot.destroy(); if (c.xy) c.xy.destroy(); }); combo.unmount(); },
+    unmount() { gone = true; clearInterval(timer); document.removeEventListener("visibilitychange", poll); ro.disconnect(); cards.forEach((c) => { c.plot.destroy(); if (c.xy) c.xy.destroy(); }); combo.unmount(); },
   };
 }

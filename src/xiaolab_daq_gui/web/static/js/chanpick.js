@@ -73,10 +73,13 @@ export function channelPicker({ onChange, label }) {
     el,
     // n channels; enabledList: per channel whether it is read out (or null); selected: the chosen ones
     set({ channels, enabledList = null, selected = [] }) {
+      const same = channels === n && JSON.stringify(enabledList) === JSON.stringify(enabled);
       n = channels;
       enabled = enabledList;
       chosen = new Set(selected.filter((c) => c >= 0 && c < n));
-      build();
+      // the same channels, read out the same: the buttons stay, only their state is set (E5: the wave panel sets the
+      // picker at every live view, and buttons made anew each second lost clicks and the keyboard's place)
+      if (same && grid.children.length === n) show(); else build();
     },
     selected: () => [...chosen].sort((a, b) => a - b),
   };
