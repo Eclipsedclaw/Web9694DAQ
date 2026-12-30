@@ -19,6 +19,7 @@
 #                    analysis scripts), for the default program paths; the service gets it as
 #                    XIAOLAB_DAQ_WORKSPACE. Default: the installed service's, else the folder above this one
 #                    if ad9694daqtrigchain is there
+#   --force          build and restart the service even while a run sequence is going (see below)
 #
 # The service restarts the server when it crashes and at boot. A run goes on when the server restarts
 # (KillMode=process: testDAQ is not stopped with the server), so building again during a run is safe.
@@ -43,6 +44,7 @@ unit_name=xiaolab-daq-web.service
 python="${PYTHON:-/usr/bin/python3}"
 marker="XIAOLAB DAQ GUI build"                  # first line of BUILD_INFO: only such folders are replaced
 systemctl=systemctl
+force=0                                         # --force: build also while a run sequence is going
 
 fail() { echo "build.sh: $*" >&2; exit 1; }
 is_build() { [ -f "$1/BUILD_INFO" ] && [ "$(head -n 1 "$1/BUILD_INFO")" = "$marker" ]; }
@@ -66,6 +68,7 @@ while [ $# -gt 0 ]; do
         --no-link) make_link=0; shift ;;
         --unit-dir) unit_dir="${2:?--unit-dir needs a folder}"; shift 2 ;;
         --workspace) workspace="${2:?--workspace needs a folder}"; shift 2 ;;
+        --force) force=1; shift ;;
         -h|--help) awk 'NR > 1 && /^#/ {sub(/^# ?/, ""); print; next} NR > 1 {exit}' "$0"; exit 0 ;;
         -*) fail "unknown option $1 (see ./build.sh --help)" ;;
         *) name="$1"; shift ;;
@@ -126,6 +129,40 @@ if [ -n "$admin" ] && [ "$systemd" != 1 ]; then fail "--admin goes with the serv
 ls "$src"/wheels/*.whl >/dev/null 2>&1 || fail "no packages in $src/wheels: run ./setup.sh first (as your normal user)"
 [ -d "$src/src/xiaolab_daq_gui/web" ] || fail "the code is missing: $src/src/xiaolab_daq_gui/web"
 [ -x "$python" ] || fail "no Python at $python (set PYTHON=...)"
+
+# An install restarts the server, and that must not happen in the middle of a run sequence. While one goes, the file
+# sequence.json in the state folder of the installed service's account says "running" (web/sequence.py; read here
+# as a file, no network). sequence_going prints what goes (nothing: none), and fails when it cannot tell.
+sequence_going() {
+    local owner home
+    owner="$(sed -n 's/^User=//p' "$installed")"
+    home="$(getent passwd "$owner" | cut -d: -f6)" && [ -n "$owner" ] && [ -n "$home" ] \
+        || { echo "no home folder for the service's account '$owner'"; return 1; }
+    "$python" -I - "$test_root$home/.local/state/xiaolab_daq_gui/sequence.json" 2>&1 <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        seq = json.load(f)
+except FileNotFoundError:               # this account never ran a sequence
+    sys.exit()
+except (OSError, ValueError) as err:
+    sys.exit("cannot read %s: %s" % (sys.argv[1], getattr(err, "strerror", None) or err))
+if isinstance(seq, dict) and seq.get("state") == "running":
+    k, n = seq.get("index"), seq.get("labels")
+    print("sequence %s by %s" % (seq.get("id"), seq.get("by"))
+          + (", run %d of %d" % (k + 1, len(n)) if isinstance(k, int) and isinstance(n, list) else ""))
+PY
+}
+if [ "$systemd" = 1 ] && [ -f "$installed" ]; then
+    restart="Installing restarts the server, and that must not happen in the middle of a sequence"
+    if ! going="$(sequence_going)"; then
+        [ "$force" = 1 ] || fail "cannot tell whether a run sequence is going ($going). $restart: look at the Run page, and if no sequence is going there, build again with --force."
+        echo "Note: cannot tell whether a run sequence is going ($going); building anyway (--force)."
+    elif [ -n "$going" ]; then
+        [ "$force" = 1 ] || fail "a run sequence is going ($going). $restart: wait until it has ended, or end it on the Run page (Stop after this run, or Stop), then build again; or build now anyway with --force."
+        echo "Note: a run sequence is going ($going); building anyway (--force): the server restarts in the middle of it."
+    fi
+fi
 
 # the git version of this folder, read only: as root, git may read this folder of another user
 # (safe.directory) but must not write into it (no index refresh: --no-optional-locks)

@@ -7,6 +7,7 @@ and the pip put there installs nothing (it notes which version the install folde
 
 Never as root, and never with a build.sh without the test mode: then the tests do not run it at all."""
 
+import json
 import os
 import pwd
 import shutil
@@ -157,6 +158,13 @@ class BuildScriptTests(unittest.TestCase):
     def opt(self):
         return sorted(os.listdir(os.path.join(self.sys, "opt")))
 
+    def sequence(self, **seq):
+        """the sequence file in the service account's state folder, as web/sequence.py writes it"""
+        path = os.path.join(self.sys + ME.pw_dir, ".local", "state", "xiaolab_daq_gui", "sequence.json")
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        write(path, json.dumps(seq), 0o600)
+        return path
+
     def test_build_sh_in_a_test_folder(self):
         """The test mode: a first install and an update stay inside the test folder, and systemd's part is the
         stand-in's: the service started each new build, from its install folder."""
@@ -182,6 +190,36 @@ class BuildScriptTests(unittest.TestCase):
             p = self.build("--service-user", ME.pw_name, *args, ok=False)
             self.assertIn("is outside " + self.sys, p.stderr)
         self.assertEqual((os.listdir(outside), self.opt(), self.started()), ([], [], []))
+
+    def test_1_1_no_install_during_a_sequence(self):
+        """1.1: while a run sequence is going, build.sh refuses and says what to do (an install restarts the server,
+        in the middle of the sequence), also when it cannot tell; --force builds anyway; after the sequence it
+        builds as usual."""
+        self.build("--service-user", ME.pw_name)
+        going = dict(id="20261230_200000", by="alice", state="running", index=4, labels=["repeat"] * 40, runs=[])
+        path = self.sequence(**going)
+        self.version("1.0.1")
+        p = self.build(ok=False)
+        self.assertIn("a run sequence is going (sequence 20261230_200000 by alice, run 5 of 40)", p.stderr)
+        for what in ("wait until it has ended", "Stop after this run", "--force"):
+            self.assertIn(what, p.stderr)
+        self.assertEqual((self.installed(), len(self.started()), self.opt()), ("v1.0.0", 1, ["XIAOLAB_DAQ_WEB"]))
+        os.chmod(path, 0)                                       # it cannot tell: refused too
+        p = self.build(ok=False)
+        self.assertIn("cannot tell whether a run sequence is going", p.stderr)
+        self.assertIn("--force", p.stderr)
+        os.chmod(path, 0o600)
+        write(path, '{"state": "runn')                          # cut off
+        self.assertIn("cannot tell whether a run sequence is going", self.build(ok=False).stderr)
+        self.assertEqual((self.installed(), len(self.started())), ("v1.0.0", 1))
+        self.sequence(**going)
+        p = self.build("--force")                               # built and restarted anyway, with a note
+        self.assertIn("a run sequence is going", p.stdout)
+        self.assertEqual((self.installed(), len(self.started())), ("v1.0.1", 2))
+        self.sequence(**dict(going, state="finished", ended=1767100000.0))     # it has ended: built as usual
+        self.version("1.0.2")
+        self.build()
+        self.assertEqual(self.installed(), "v1.0.2")
 
 
 if __name__ == "__main__":
