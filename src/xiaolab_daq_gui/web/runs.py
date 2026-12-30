@@ -82,6 +82,15 @@ class NotConfirmed(RunError):
     (K1)."""
 
 
+class NoteChanged(RunError):
+    """A note edit for a run that is no longer the run going (what = "run"), or made on a note that someone else changed
+    meanwhile (what = "note"): nothing is saved (1.10)."""
+
+    def __init__(self, what: str, message: str):
+        super().__init__(message)
+        self.what = what
+
+
 @dataclass
 class Active:
     run_dir: str
@@ -426,14 +435,24 @@ class RunManager:
         if data_path not in a.side_confs:
             a.side_confs.append(data_path)
 
-    def edit_note(self, user: str, note: str) -> str:
+    def edit_note(self, user: str, note: str, run_dir: str | None = None, base: str | None = None) -> str:
         """The note of the run going, edited on the Run page (D1Q11): this run takes it (a run of a sequence keeps
         its sequence line after it), its NAME.conf files follow, and the edit is kept (run.json, NAME.conf). The
-        note of the next runs (the Configuration page's) stays as it is. Returns the run's note."""
+        note of the next runs (the Configuration page's) stays as it is. Returns the run's note.
+        run_dir, base: the run the edit is for, and the note (without the sequence's line) it started from. An edit
+        for a run that has ended, or made on a note someone else changed meanwhile, is refused (NoteChanged): one saved
+        after the next run of a sequence had begun went into that run, and two operators overwrote each other (1.10, C2)."""
+        a = self.active
+        if run_dir is not None and (a is None or a.run_dir != run_dir):
+            raise NoteChanged("run", "the run changed: the run this note was for has ended"
+                              + (f"; {os.path.basename(a.run_dir)} is going now" if a else ""))
         a = self._need_active()
         text = run_note(clean_note(note), a.note_suffix)
         if text == a.note:
             return a.note
+        if base is not None and clean_note(base) != note_without_suffix(a.note, a.note_suffix):
+            raise NoteChanged("note", "the note changed meanwhile: someone else edited the note of this run; yours was "
+                                      "not saved")
         if len(a.note_edits) >= NOTE_EDITS_MAX:
             raise RunError(f"the note of this run was edited {NOTE_EDITS_MAX} times already")
         a.note = text

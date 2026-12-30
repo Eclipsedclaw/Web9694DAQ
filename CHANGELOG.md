@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.67 (2026-12-31)
+
+- A note edit names its run (1.10): a run-note edit names its run and the note it started from; one saved after the next run began, or after someone else changed the note, is refused, and the page says why and keeps the typed text (before, it could land on the next run)
+
 ## v1.0.66 (2026-12-31)
 
 - A run that lost waveforms ends failed (1.6): a run whose data files hold fewer waveforms than testDAQ counted (a full disk) now ends failed with the reason, and the sequence stops (before, such a run was called finished)

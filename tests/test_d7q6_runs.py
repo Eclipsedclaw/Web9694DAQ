@@ -17,6 +17,7 @@ from xiaolab_daq_gui.core.rawstream import RawFollower
 from xiaolab_daq_gui.core.testdaq_output import OutputParser
 from xiaolab_daq_gui.web import files as files_module
 from xiaolab_daq_gui.web import runs as runs_module
+from xiaolab_daq_gui.web import sequence as sequence_module
 from xiaolab_daq_gui.web.station import default_config
 from tests.test_web import CHANGE, WebTestCase, write_dat
 
@@ -164,6 +165,62 @@ class LostWritesRuleTests(unittest.TestCase):
         os.remove(os.path.join(self.dir, "run00007_file0001_20261230_120500.dat"))
         write_dat(os.path.join(self.dir, "run00008_file0000_20261230_121000.dat"), [(10010, 1, 0)])   # another run's
         self.assertIn("4 were not written", self.judge(6, 10))
+
+
+class RunNoteEditTests(WebTestCase):
+    """1.10 (C2): an edit of the run's note did not say which run it was for, so one saved after the next run of a
+    sequence had started went into that run, and two operators editing the note overwrote each other. Now the edit
+    names its run and the note it started from; otherwise a 409 says what changed, and nothing is saved."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self._pause, sequence_module.PAUSE_S = sequence_module.PAUSE_S, 0.3
+
+    async def asyncTearDown(self):
+        sequence_module.PAUSE_S = self._pause
+        await super().asyncTearDown()
+
+    async def test_edit_names_its_run_and_note(self):
+        await self.login("oper1")
+        r = await self.client.post("/api/sequence/start", json={"kind": "repeat", "count": 2, "duration_s": 3},
+                                   headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        first = await self.run_state()                      # the editor opens on run 1 of 2
+        run1, base1 = first["run_dir"], first["note_editable"]
+
+        async def second():
+            s = await self.run_state()
+            return s["active"] and s["run_dir"] != run1
+        await self.wait(second, 60, "the second run of the sequence")
+
+        async def put(note, run_dir, base):
+            r = await self.client.put("/api/run/note", json={"note": note, "run_dir": run_dir, "base": base},
+                                      headers=CHANGE)
+            return r.status, await r.json()
+        status, answer = await put("for run 1", run1, base1)                # saved once run 2 had begun
+        self.assertEqual((status, answer.get("changed")), (409, "run"), answer)
+        now = await self.run_state()
+        run2 = now["run_dir"]
+        self.assertEqual((now["note_editable"], now["note_edits"]), ("", 0))    # run 2 keeps its own note
+        self.assertEqual((await put("mine", run2, ""))[0], 200)              # one operator saves ...
+        status, answer = await put("theirs", run2, "")                        # ... the other, from the same note
+        self.assertEqual((status, answer.get("changed")), (409, "note"), answer)
+        self.assertEqual((await self.run_state())["note_editable"], "mine")
+        self.assertEqual((await put("theirs", run2, "mine"))[0], 200)         # once they have seen it
+        self.assertEqual((await self.run_state())["note_editable"], "theirs")
+        r = await self.client.put("/api/run/note", json={"note": "script"}, headers=CHANGE)   # as before 1.10:
+        self.assertEqual(r.status, 200, await r.text())                                     # the run going
+        r = await self.client.put("/api/run/note", json={"note": "x", "run_dir": 5}, headers=CHANGE)
+        self.assertEqual(r.status, 400)
+        self.assertEqual((await self.client.post("/api/run/stop", headers=CHANGE)).status, 200)   # run and sequence
+
+        async def ended():
+            return not (await self.run_state())["active"]
+        await self.wait(ended, 30, "the end of the run")
+        for run_dir, edits in ((run1, []), (run2, ["mine", "theirs", "script"])):
+            with open(os.path.join(run_dir, "run.json")) as f:
+                kept = json.load(f)["note_edits"]
+            self.assertEqual([e["note"].split("\n")[0] for e in kept], edits)
 
 
 if __name__ == "__main__":

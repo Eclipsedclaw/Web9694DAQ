@@ -810,6 +810,8 @@
  "The sequence's line stays after it.": "运行序列的那一行保留在其后。",
  "Edit the note of this run": "编辑本次运行的备注",
  "Note of this run saved": "本次运行的备注已保存",
+ "Someone else changed the note of this run meanwhile: it is now “{note}”. Your text is below; Save puts it in place of theirs.": "在此期间有人修改了本次运行的备注：现在是“{note}”。你的文字在下方；“保存”会用它替换对方的备注。",
+ "Not saved: the run whose note you edited has ended (a run started since keeps its own note)": "未保存：你编辑备注的那次运行已经结束（之后开始的运行保留它自己的备注）",
  "edited the note of the run going": "编辑了正在进行的运行的备注",
  "Record limit (pulse_lim)": "记录长度上限（pulse_lim）",
  "pairs of samples, {lo}–{hi}; empty: the board library's 32500": "单位为采样点对，{lo}–{hi}；留空：使用板卡库的 32500",
