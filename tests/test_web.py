@@ -484,7 +484,7 @@ class ConfFolderTests(WebTestCase):
             locked = os.path.join(self.root, "locked.conf")
             shutil.copy(self.conf, locked)
             os.chmod(locked, 0o444)
-            cases.append((locked, "may not write"))
+            cases.append((locked, "is read-only"))                             # named as such since B11
         for path, why in cases:
             got = await check(path)
             self.assertFalse(got["ok"], path)

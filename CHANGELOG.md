@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.114 (2026-12-31)
+
+- Save-target test follows B11's message: the test of Save's target check now expects the message B11 gives for a read-only file ("is read-only: Save as… another file"); the file is refused as before
+
 ## v1.0.113 (2026-12-31)
 
 - Event window at most 1,000,000 ns (D16): the event-window setting accepts at most 1,000,000 ns, the most that Build events and the text export accept; a larger value saved before falls back to 1000 ns at the next server start
