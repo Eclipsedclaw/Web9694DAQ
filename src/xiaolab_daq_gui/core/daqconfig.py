@@ -668,6 +668,12 @@ def check_config(cfg: DaqConfig, check_paths: bool = True, base: str | None = No
         if b.pulse_lim is not None and not PULSE_LIM_SPEC.lo <= b.pulse_lim <= PULSE_LIM_SPEC.hi:
             err(f"{where}.pulse_lim", f"pulse_lim = {b.pulse_lim} is outside [{PULSE_LIM_SPEC.lo}, {PULSE_LIM_SPEC.hi}] "
                 "(testDAQ stops)")
+        # a record ends after 2 * pulse_lim - 10 samples (2026-12-28: 2000 gave 3990, 1200 gave 2390): a limit below the
+        # window cuts every record of the board, each counted as short, and the Check said nothing (A8, B9)
+        elif b.pulse_lim is not None and b.channelenable and cfg.window_samples > 2 * b.pulse_lim - 10:
+            warn(f"{where}.pulse_lim", f"pulse_lim = {b.pulse_lim} ends every record after {2 * b.pulse_lim - 10} samples, "
+                 f"before the end of the window of {cfg.window_samples} samples (2 × pulse_pre + 2 × pulse_post + 2): "
+                 "every record of this board would be cut there and counted as short")
         if b.channelenable == 0:
             warn(f"{where}.channelenable", "no channel enabled: testDAQ skips this board's data")
     if unreachable and g.trigmode in (0, 2):        # one warning for all of them: the same mistake
