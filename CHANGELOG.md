@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.74 (2026-12-31)
+
+- A trial server keeps its own settings: INSTALL's commands for a trial server "as yourself" also set XDG_CONFIG_HOME, so that a setting changed in the trial (the simulator, say) never reaches the service
+
 ## v1.0.73 (2026-12-31)
 
 - A sequence waits for room on the disk (1.6): a run of a sequence without room in its raw data folder now waits, with the sequence still running, and starts once there is room; the sequence line says how much is free and needed and that it looks again every 60 s; the first run, started by a person, is still refused with that sentence
