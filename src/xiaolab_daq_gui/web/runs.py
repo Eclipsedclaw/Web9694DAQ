@@ -378,11 +378,7 @@ class RunManager:
                            LiveStats(cfg), proc=proc, note=note_text, note_at_start=note_text, note_suffix=note_suffix,
                            extra=dict(extra or {}),
                            display_dir=display_dir))
-        try:                                # testDAQ runs already: a record that cannot be written is a problem of the
-            self._write_current(self.active)    # run, not an error of Start (2.5, C8: a 500 for a run that was going)
-        except OSError as err:
-            self.active.problems.append(f"could not write {self._current_file()} ({err.strerror or err}): a server "
-                                        "restarted during this run could not follow it")
+        self._write_current(self.active)    # testDAQ runs already: not written, it is a problem of the run (2.5)
         st.activity(user, "started a run", run_dir + (f" ({note_suffix})" if note_suffix else "")
                     + (" (shown live, nothing kept)" if display_dir else ""))
         return run_dir
@@ -400,14 +396,24 @@ class RunManager:
     def _current_file(self) -> str:
         return str(self.station.state_dir / "current_run.json")
 
-    def _write_current(self, a: Active) -> None:
-        write_atomic(self._current_file(), json.dumps({"run_dir": a.run_dir, "wrapper_pid": a.wrapper_pid,
-                                                       "started": a.started, "started_by": a.started_by,
-                                                       "simulator": a.simulator, "command": a.command, "note": a.note,
-                                                       "note_at_start": a.note_at_start, "note_edits": a.note_edits,
-                                                       "note_suffix": a.note_suffix, "extra": a.extra,
-                                                       "stop_sent_at": a.stop_sent_at, "stopped_by": a.stopped_by,
-                                                       "display_dir": a.display_dir}))
+    def _write_current(self, a: Active, lost: str = "a server restarted during this run could not follow it") -> None:
+        """current_run.json, what a restarted server follows. It is written once Start, Stop or a note edit has done its
+        work, so a record that cannot be written (a full state disk) is a problem of the run, saying what a restart
+        would lose (lost), never an error of theirs (2.5, C8: Start answered 500 for a run that was going, and Stop
+        for a stop that had been sent)."""
+        try:
+            write_atomic(self._current_file(), json.dumps({"run_dir": a.run_dir, "wrapper_pid": a.wrapper_pid,
+                                                           "started": a.started, "started_by": a.started_by,
+                                                           "simulator": a.simulator, "command": a.command,
+                                                           "note": a.note, "note_at_start": a.note_at_start,
+                                                           "note_edits": a.note_edits,
+                                                           "note_suffix": a.note_suffix, "extra": a.extra,
+                                                           "stop_sent_at": a.stop_sent_at, "stopped_by": a.stopped_by,
+                                                           "display_dir": a.display_dir}))
+        except OSError as err:
+            problem = f"could not write {self._current_file()} ({err.strerror or err}): {lost}"
+            if problem not in a.problems:
+                a.problems.append(problem)
 
     # ---- the configuration next to the data ----
     def _write_side_conf(self, a: Active, data_path: str, end: str = "") -> None:
@@ -457,7 +463,7 @@ class RunManager:
         a.note_edits.append({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "by": user, "note": text})
         for data_path in list(a.side_confs):
             self._write_side_conf(a, data_path)
-        self._write_current(a)
+        self._write_current(a, "a server restarted during this run would not have this note")
         self.station.activity(user, "edited the note of the run going", a.run_dir)
         self.publish_state()
         return a.note
@@ -473,7 +479,7 @@ class RunManager:
         if not self._signal(a, signal.SIGTERM):
             raise RunError("testDAQ has ended already")
         a.stop_sent_at, a.stopped_by = time.time(), user
-        self._write_current(a)              # kept over a server restart
+        self._write_current(a, "a server restarted during this run would not know that Stop was sent")   # (L5)
         self.station.activity(user, "stopped the run", a.run_dir)
         self.publish_state()
 
