@@ -315,15 +315,19 @@ class SequenceManager:
         return f"{free / 1e9:.1f} GB free in {folder}, {need / 1e9:.1f} GB needed"
 
     def run_ended(self, run_dir: str, phase: str) -> None:
-        """RunManager calls this when a run ends; only the sequence's own run counts."""
+        """RunManager calls this when a run ends; only the sequence's own run counts. A sequence stopped meanwhile (Stop
+        after this run) keeps how its last run ended, and starts no other (C5: it stayed "running" in the record)."""
         s = self.seq
-        if not self.running() or not s["runs"] or s["runs"][-1]["run_dir"] != run_dir \
-                or s["runs"][-1]["phase"] != "running":
+        if not s or not s["runs"] or s["runs"][-1]["run_dir"] != run_dir or s["runs"][-1]["phase"] != "running":
             return
         s["runs"][-1]["phase"] = phase
         last = self.station.runs.last or {}
         if last.get("run_dir") == run_dir:  # what it wrote: the room the next run needs (1.6)
             s["runs"][-1]["bytes"] = sum(_size(f.get("path")) for f in last.get("data_files") or [])
+        if not self.running():
+            self._save()
+            self.publish()
+            return
         if phase != "finished" and s["spec"].get("stop_on_failure", True):
             self._end(f"stopped: run {s['index'] + 1} failed")
             return

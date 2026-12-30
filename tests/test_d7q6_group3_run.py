@@ -212,5 +212,40 @@ class RecordLimitWindowTests(unittest.TestCase):
         self.assertEqual([p for p in check_config(cfg, check_paths=False) if p.where.endswith(".pulse_lim")], [])
 
 
+# ---- C5 ----
+class StopAfterThisRunTests(unittest.TestCase):
+    """C5: after "Stop after this run" the sequence was no longer going when its run ended, and that run stayed
+    "running" in the sequence's record: the page counted one finished run too few."""
+
+    def test_last_run_recorded(self):
+        root = folder("c5")
+        st = station(root)
+
+        class Runs:
+            active, last, started = None, None, []
+
+            def start(self, user, cfg=None, note_suffix="", extra=None, simulator=None, simulator_options=None,
+                      from_sequence=False, display_only_ok=False):
+                self.active = os.path.join(root, f"run{len(self.started) + 1}")
+                self.started.append(self.active)
+                return self.active
+
+            def stop(self, user):
+                pass
+        st.runs = Runs()
+        seq = sequence_module.SequenceManager(st)
+        seq.start("oper1", {"kind": "repeat", "count": 3, "duration_s": 5})
+        seq.stop("oper1", now=False)                    # Stop after this run
+        run_dir, st.runs.active = st.runs.active, None
+        seq.run_ended(run_dir, "finished")
+        self.assertEqual((seq.view()["state"], [r["phase"] for r in seq.view()["runs"]]),
+                         ("stopped by oper1", ["finished"]))
+        with open(st.state_dir / "sequence.json", encoding="utf-8") as f:
+            self.assertEqual([r["phase"] for r in json.load(f)["runs"]], ["finished"])
+        self.assertEqual(len(st.runs.started), 1)        # and no run after it
+        seq.run_ended(run_dir, "failed")                 # said once
+        self.assertEqual([r["phase"] for r in seq.view()["runs"]], ["finished"])
+
+
 if __name__ == "__main__":
     unittest.main()
