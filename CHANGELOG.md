@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.103 (2026-12-31)
+
+- testDAQ's fatal errors are kept (A3): when testDAQ cannot open its data file or reports a wrong event size, the run's errors say so, not only "exit code 1"
+
 ## v1.0.102 (2026-12-31)
 
 - Damaged data no longer hides good waveforms (A2): a damaged data file no longer makes the live view lose the good waveforms read just before the damage
