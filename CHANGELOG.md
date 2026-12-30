@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.75 (2026-12-31)
+
+- A new server waits at most 4 s for the lock (review): a new page server waits at most 4 s for its state folder (was 10 s), so that build.sh, which looks for 6 s whether the new server stays up, sees a refused server and puts the old build back
+
 ## v1.0.74 (2026-12-31)
 
 - A trial server keeps its own settings: INSTALL's commands for a trial server "as yourself" also set XDG_CONFIG_HOME, so that a setting changed in the trial (the simulator, say) never reaches the service

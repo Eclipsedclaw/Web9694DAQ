@@ -36,7 +36,9 @@ from xiaolab_daq_gui.web.tools import LinkCheck, ToolJobs
 MAX_BOARDS = 16
 CLIENT_QUEUE = 400          # messages waiting for one page; a page that falls this far behind reloads
 LOCK_FILE = "server.lock"    # in the state folder, locked by the server that uses it: one server per state folder
-LOCK_WAIT_S = 10.0          # a new server waits this long for it (at a restart the old one may still be stopping)
+LOCK_WAIT_S = 4.0           # a new server waits this long for it (at a restart the old one may still be stopping;
+                            # systemctl stop has waited for it already). Below build.sh's 6 s look whether the new
+                            # server stays up: a server refused later would end after build.sh removed the old build
 
 
 class StateFolderBusy(RuntimeError):
