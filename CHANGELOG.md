@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.69 (2026-12-31)
+
+- Start with a full state disk (2.5): when current_run.json cannot be written right after Start (a full state disk), the run goes on and shows this as a problem of the run, instead of Start answering with an error for a run that was going
+
 ## v1.0.68 (2026-12-31)
 
 - Conversions keep room for the data (1.13): a ROOT conversion or event build is refused, when asked for and again when it begins, unless its disk has room for its file plus 200 GB kept free for the data being taken
