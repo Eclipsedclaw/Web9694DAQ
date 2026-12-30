@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.97 (2026-12-31)
+
+- Typed Save-as names go in the folder shown (E16): a file name typed in Save as is put in the folder shown; the server refuses a path that does not start at / instead of writing into its own working folder
+
 ## v1.0.96 (2026-12-31)
 
 - Save keeps read-only files (B11): Save refuses a read-only file (its mode stays as it is), and the Save-as check now tests the folder, which is what a save needs

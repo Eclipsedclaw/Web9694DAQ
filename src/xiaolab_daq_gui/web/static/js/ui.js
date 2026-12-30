@@ -126,6 +126,11 @@ export function fmtClock(epoch) {
   return d.toLocaleString("sv-SE", { hour12: false }).slice(0, 19);
 }
 export function basename(p) { return (p || "").split("/").filter(Boolean).pop() || p || ""; }
+// a path typed in the chooser: from the folder shown unless it starts at / or ~ (E16: "sub/x.conf" went to the
+// server's working folder)
+export function typedPath(folder, p) {
+  return !p || p.startsWith("/") || p.startsWith("~") || !folder ? p : `${folder.replace(/\/+$/, "")}/${p}`;
+}
 
 // ---- small controls ----
 export function segmented(options, value, onChange, { disabled = false, label } = {}) {
@@ -450,7 +455,7 @@ export function choosePath({ title, want = "file", filters = null, start = "", n
   function showState() {                    // save: does the name exist in the folder shown?
     let text = "";
     if (want === "save") {
-      const p = pathInput.value.trim(), k = p.lastIndexOf("/"), n = basename(p);
+      const p = typedPath(folder, pathInput.value.trim()), k = p.lastIndexOf("/"), n = basename(p);
       const dir = k < 0 ? folder : p.slice(0, k) || "/";      // a bare name is in the folder shown (P20)
       const there = (dir === folder) && entries.find((e) => e.name === n);
       if (replace && replace === p) text = t("{name} exists: Save again to replace it", { name: n });
@@ -462,7 +467,7 @@ export function choosePath({ title, want = "file", filters = null, start = "", n
   }
 
   async function accept() {
-    const p = pathInput.value.trim();
+    const p = typedPath(folder, pathInput.value.trim());
     if (!p) return;
     if (want === "folder") {
       const data = p === folder ? { folder, file: null } : await load(p);
