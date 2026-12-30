@@ -174,7 +174,7 @@ class LiveNewestSecondTests(unittest.TestCase):
         t_end = 10 * tick
         recs = [(10010, t_end - 2 * tick, [8100] * 16),        # board 1 ch 0: 2 s before the newest, left out
                 (10010, t_end - tick // 2, [8200] * 16),
-                (10011, t_end - 3 * tick, [8300] * 16),        # ch 1: nothing in the newest second
+                (10011, t_end - 3 * tick, [8300] * 16),        # ch 1: none in the newest second: its own (D7Q8)
                 (10010, t_end, [8210] * 8 + [8190] * 8),
                 (10020, t_end + tick, [1] * 16)]               # board 2: not this board's newest
         write_records(path, recs)
@@ -192,7 +192,7 @@ class LiveNewestSecondTests(unittest.TestCase):
         agg = runs_module.RunManager.live_aggregate
         mean = agg(snap, 1, [0, 1], "mean", 4, 0, None, 800)
         ch0, ch1 = mean["channels"]
-        self.assertEqual((ch0["agg"]["count"], ch0["agg"]["kind"], ch1["agg"]["count"], ch1["present"]), (2, "mean", 0, False))
+        self.assertEqual((ch0["agg"]["count"], ch0["agg"]["kind"], ch1["agg"]["count"], ch1["agg"]["own"]), (2, "mean", 1, True))
         self.assertEqual(ch0["data"]["y"], [8205.0] * 8 + [8195.0] * 8)        # (newest + the one before) / 2
         self.assertEqual(ch0["ttt"], t_end)                                     # the newest record's header
         kept = agg(snap, 1, [0], "mean", 4, 0, None, 800, (6, 10), True)["channels"][0]     # at Pause

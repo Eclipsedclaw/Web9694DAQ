@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.79 (2026-12-31)
+
+- Slow channels show their own newest second (D7Q8): in Average N, FFT and Histogram, a channel with no record in the board's newest second shows its own newest second instead, marked "newest 1.8 s ago" (before, about 18 % of the frames of boards 6 and 7 had an empty channel; your answer on card D7Q8); the server holds each channel's newest 512 records, which keeps 34-171 s of a TOF channel
+
 ## v1.0.78 (2026-12-31)
 
 - Run start: the reason and the time (D7Q8): while a run is starting and testDAQ has no data file yet, the empty plots say "Run started 9 s ago, testDAQ sets up the boards (about 20 s)", counting up every second; after 60 s they add that this takes longer than usual and that the run's log on the Run page may say why (your answer on card D7Q8)

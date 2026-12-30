@@ -11,7 +11,8 @@
 // The scope tools (as in Vx27webDAQ, after WaveDump2): Plot Waveforms, FFT (the mean power of the newest N records)
 // or Histogram (the sample values of the records), the mean of the newest 4/16/64 waveforms, the y axis in ADC or
 // mV from the baseline. Live, the server makes them from the records of the newest second, anew every second
-// (v1.0.39); for a file it sends every sample and the page works them out over the triggers shown (dsp.js).
+// (v1.0.39; a channel without a record in it: its own newest second, marked with its age, D7Q8); for a file it sends
+// every sample and the page works them out over the triggers shown (dsp.js).
 // Pause keeps what is shown, every sample: zoom, the wheel and Measure work on that copy. Live, the line under the
 // subtitle says how old the newest trigger shown is.
 import { get, post } from "./api.js";
@@ -828,8 +829,13 @@ export function wavePanel(app, { onBoard } = {}) {
       x.card.classList.toggle("short", Boolean(ch.short));
       const shortChip = ch.short ? chip(t("short: {n} of {full}", { n: fmtInt(ch.nsamps), full: fmtInt(ch.full_length) }), "warning", "alert") : null;
       if (shortChip && compared) shortChip.title = comparedText(compared);
-      const ago = !isFile && !paused && view.running && ch.age_s > AGE_WARN_S ? chip(t("{s} s ago", { s: fmtInt(ch.age_s) }), "", "clock") : null;
-      if (ago) ago.title = t("This channel's newest record came {s} s ago", { s: fmtNum(ch.age_s, 1) });
+      const live = !isFile && !paused && view.running;
+      const own = ch.present && ch.agg && ch.agg.own;    // no record in the board's newest second: its own (D7Q8)
+      const ago = own ? chip(live && typeof ch.age_s === "number" ? t("newest {s} s ago", { s: fmtNum(ch.age_s, 1) })
+                                                              : t("newest {s} s before the board's newest", { s: fmtNum(ch.agg.behind_s, 1) }), "", "clock")
+                : live && ch.age_s > AGE_WARN_S ? chip(t("{s} s ago", { s: fmtInt(ch.age_s) }), "", "clock") : null;
+      if (ago) ago.title = own ? t("No record of this channel in the board's newest second: its own newest second is shown, its records within 1 s before its newest")
+                               : t("This channel's newest record came {s} s ago", { s: fmtNum(ch.age_s, 1) });
       clear(x.warn, shortChip, ago);
       let emptyText = "";
       if (!ch.enabled) emptyText = t("not read out");
