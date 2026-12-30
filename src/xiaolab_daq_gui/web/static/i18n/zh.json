@@ -760,6 +760,7 @@
  "viewer: watch and use the tools · operator: also control the DAQ · admin: also manage the accounts": "查看者：查看并使用工具 · 操作员：还可以控制 DAQ · 管理员：还可以管理账户",
  "waiting": "等待",
  "waiting for data": "等待数据",
+ "waiting for room: {free} GB free in {folder}, {need} GB needed; looking again every {s} s": "等待空间：{folder} 只剩 {free} GB 可用，需要 {need} GB；每 {s} 秒重新检查一次",
  "waiting: testDAQ is still running": "等待中：testDAQ 仍在运行",
  "waveform mean (newest)": "波形均值（最新）",
  "waveform σ (newest)": "波形 σ（最新）",

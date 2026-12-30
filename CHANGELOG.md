@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.73 (2026-12-31)
+
+- A sequence waits for room on the disk (1.6): a run of a sequence without room in its raw data folder now waits, with the sequence still running, and starts once there is room; the sequence line says how much is free and needed and that it looks again every 60 s; the first run, started by a person, is still refused with that sentence
+
 ## v1.0.72 (2026-12-31)
 
 - One page server per state folder (review): a second page server on the same account (another port, or a trial "as yourself") no longer starts while one runs: it waits 10 s, then says which state folder is in use and ends (before, with the resume, a second server could resume the same sequence and start every run twice)

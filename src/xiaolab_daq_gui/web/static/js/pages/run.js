@@ -494,6 +494,7 @@ function buildRunPage(root, app, started) {
     const on = Boolean(seq && seq.state === "running");
     const nowServer = (seq && seq.now ? seq.now : 0) + (seq && seq._at ? Date.now() / 1000 - seq._at : 0);   // (P13)
     const problem = Boolean(seq) && !on && /^(interrupted|stopped):/.test(seq.state || "");
+    const noRoom = on && /^no room: /.test(seq.message || "");     // its next run waits for room (1.6): shown as a warning
     const recent = seq && (on || problem || nowServer - (seq.ended || 0) < 3600);
     seqLine.classList.toggle("hidden", !recent);
     if (!recent) return;
@@ -509,15 +510,17 @@ function buildRunPage(root, app, started) {
     const key = JSON.stringify([on, problem, what, app.can("control")]);
     if (seqLine.dataset.key === key) return;            // redrawn every second: only when it changed
     seqLine.dataset.key = key;
-    clear(seqLine, icon(problem ? "alert" : "list"), h("b.small", t("Sequence {id}:", { id: seq.id })), h("span.small.grow.break", what),
+    clear(seqLine, icon(problem || noRoom ? "alert" : "list"), h("b.small", t("Sequence {id}:", { id: seq.id })), h("span.small.grow.break", what),
           on && app.can("control") ? h("button.btn.btn-sm", { type: "button", onclick: () => post("/api/sequence/stop", { now: false }).catch(fail),
                                                           title: t("The run going finishes; no further runs start (Stop ends the run too)") }, t("Stop after this run")) : null);
     seqLine.classList.toggle("ended", !on && !problem);
-    seqLine.classList.toggle("warn", problem);
+    seqLine.classList.toggle("warn", problem || noRoom);
   }
 
   // why the next run of a sequence waits, as sequence.py writes it, in the page's language
   function seqMessage(text) {
+    const room = /^no room: ([\d.]+) GB free in (.+), ([\d.]+) GB needed; looking again every ([\d.]+) s$/.exec(text);    // (1.6)
+    if (room) return t("waiting for room: {free} GB free in {folder}, {need} GB needed; looking again every {s} s", { free: room[1], folder: room[2], need: room[3], s: room[4] });
     if (/^waiting/.test(text)) return t("waiting: testDAQ is still running");
     const m = /^retrying (\d+) of (\d+) in (\d+) s: ([\s\S]*)$/.exec(text);         // a file-system error (1.11)
     return m ? t("could not start, trying again in {s} s ({k} of {n}): {why}", { s: m[3], k: m[1], n: m[2], why: m[4] }) : text;

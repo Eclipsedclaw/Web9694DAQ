@@ -6,6 +6,7 @@ import asyncio
 import glob
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -434,29 +435,91 @@ class SequenceNoteNoticeTests(SeqTestCase):
 class FreeSpaceTests(SeqTestCase):
     """1.6, the part of the sequences (C3): testDAQ does not check its writes, and a run on a full disk lost the rest
     of its data (in v1.0.41 nothing looked at the free space before a sequence's next run). Now each run of a sequence
-    needs room in its raw data folder: SPACE_KEEP, plus SPACE_GROWTH times what the run before wrote; else it does not
-    start, and the sequence stops, saying why."""
+    needs room in its raw data folder: SPACE_KEEP, plus SPACE_GROWTH times what the run before wrote. Without it the
+    sequence waits and stays running (the senior: the cleanup every 6 hours frees about 1 TB, and an ended sequence
+    loses the night): it says why, looks again every ROOM_RETRY_S and starts the run once there is room; Stop still
+    works. The first run, started by a person, is refused with the same sentence."""
 
-    async def test_stops_before_a_run_without_room(self):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.addCleanup(setattr, sequence_module, "disk_free", sequence_module.disk_free)
+        self.addCleanup(setattr, sequence_module, "ROOM_RETRY_S", getattr(sequence_module, "ROOM_RETRY_S", None))
+        sequence_module.ROOM_RETRY_S = 0.5
+        self.looks = 0
+
+    def free(self, room):
+        """The free space is room(); self.looks counts how often the sequence looked at it."""
+        def free(path):
+            self.looks += 1
+            return room()
+        sequence_module.disk_free = free
+
+    async def wait_for_room(self, timeout_s=60):
+        """The sequence once its next run waits for room (or once it ended: v1.0.41 and 8734af2 ended it)."""
+        async def waiting():
+            s = await self.seq()
+            return s is not None and (s["state"] != "running" or s.get("message", "").startswith("no room: "))
+        await self.wait(waiting, timeout_s, "the wait for room")
+        return await self.seq()
+
+    async def test_waits_for_room(self):
         await self.hardware()
         written = lambda: sum(os.path.getsize(p) for p in glob.glob(os.path.join(self.root, "raw", "**", "*.dat"),
                                                                     recursive=True))
-        self.addCleanup(setattr, sequence_module, "disk_free", getattr(sequence_module, "disk_free", None))
-        # room for the margin and a bit more than run 1 wrote: run 1 starts, run 2 (needs 1.2 times as much) does not
-        sequence_module.disk_free = lambda path: sequence_module.SPACE_KEEP + 1.1 * written()
-        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 3, "duration_s": 2})
+        room = [None]
+        # room for the margin and a bit more than run 1 wrote: run 1 starts, run 2 (needs 1.2 times as much) waits
+        self.free(lambda: sequence_module.SPACE_KEEP + 1.1 * written() if room[0] is None else room[0])
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 2, "duration_s": 2})
         self.assertEqual(status, 200, body)
-        seq = await self.wait_seq_end(60)
-        self.assertRegex(seq["state"], r"^stopped: run 2 not started: \d+\.\d GB free in .+, \d+\.\d GB needed$")
-        self.assertIn(os.path.join(self.root, "raw"), seq["state"])
+        seq = await self.wait_for_room()
+        self.assertEqual(seq["state"], "running")
+        self.assertRegex(seq["message"], r"^no room: \d+\.\d GB free in .+, \d+\.\d GB needed; looking again every "
+                                         r"0\.5 s$")
+        self.assertIn(os.path.join(self.root, "raw"), seq["message"])
+        with open(os.path.join(STATIC, "js", "pages", "run.js"), encoding="utf-8") as f:   # the page reads it so
+            js = f.read()
+        self.assertRegex(seq["message"], re.search(r"/(\^no room: .+?\$)/\.exec\(text\)", js).group(1))
+        self.assertIn('t("waiting for room: {free} GB free in {folder}, {need} GB needed; looking again every {s} s"', js)
         self.assertEqual([r["phase"] for r in seq["runs"]], ["finished"])
         self.assertEqual(seq["runs"][0]["bytes"], written())
-        self.assertIn(seq["state"], self.activities("run sequence"))
-        sequence_module.disk_free = lambda path: 10 ** 9                     # the first run too
+        looks = self.looks
+        await asyncio.sleep(2)                                  # it looks again and again; run 2 still waits
+        self.assertGreaterEqual(self.looks - looks, 2)
+        self.assertFalse((await self.run_state())["active"])
+        self.assertEqual((await self.seq())["state"], "running")
+        self.assertEqual(len([a for a in self.activities("run sequence") if "waits for room" in a]), 1)
+        room[0] = 10 ** 13                                      # the cleanup made room: run 2 starts
+        seq = await self.wait_seq_end(60)
+        self.assertEqual(seq["state"], "finished")
+        self.assertEqual([r["phase"] for r in seq["runs"]], ["finished", "finished"])
+
+    async def test_stop_while_waiting(self):
+        await self.hardware()
+        room = [10 ** 13]
+        self.free(lambda: room[0])
+        status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 3, "duration_s": 2})
+        self.assertEqual(status, 200, body)
+        room[0] = 10 ** 9                                       # the disk fills during run 1: run 2 waits
+        seq = await self.wait_for_room()
+        self.assertEqual(seq["state"], "running")
+        self.assertRegex(seq["message"], r"^no room: 1\.0 GB free in .+, \d+\.\d GB needed; looking again every "
+                                         r"0\.5 s$")
+        status, body = await self.post("/api/sequence/stop", {"now": False})
+        self.assertEqual(status, 200, body)
+        self.assertEqual((await self.seq())["state"], "stopped by admin1")
+        room[0] = 10 ** 13                                      # room again: nothing starts any more
+        await asyncio.sleep(1.5)
+        self.assertFalse((await self.run_state())["active"])
+        self.assertEqual([r["phase"] for r in (await self.seq())["runs"]], ["finished"])
+
+    async def test_first_run_refused(self):
+        await self.hardware()
+        self.free(lambda: 10 ** 9)
         status, body = await self.post("/api/sequence/start", {"kind": "repeat", "count": 2, "duration_s": 2})
         self.assertEqual(status, 409, body)
         self.assertRegex(body["error"], r"^stopped: run 1 not started: 1\.0 GB free in .+, 10\.0 GB needed$")
         self.assertFalse((await self.run_state())["active"])
+        self.assertIn(body["error"], self.activities("run sequence"))
 
 
 class OneServerTests(SeqTestCase):
