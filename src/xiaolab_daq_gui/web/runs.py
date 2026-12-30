@@ -726,6 +726,36 @@ class RunManager:
         return {"waveforms_in_files": None, "live_stats_complete": False, "waveforms_read": n,
                 "bytes_read": a.bytes_read, "bytes_in_files": a.bytes_in_files}
 
+    @staticmethod
+    def _missing_waveforms(a: Active, state) -> str:
+        """At the end of a run: why its data files hold fewer waveforms than testDAQ counted, else "" (1.6, C3: testDAQ
+        does not check its writes, testDAQ.cpp processBlock, and ends with 0, so a full disk lost the rest of a run that
+        was then 'finished'). In a run that wrote everything the two are equal: testDAQ counts a block's records as it
+        writes the block (nEvtTot, and each channel's), the board library hands over complete records only, and its last
+        "t N s ... nEvtTot" line comes after the last write, before "daq run time". Compared only where the live view's
+        count is all the files hold: testDAQ ended with 0 after that last count; the data are kept (a run shown live only
+        deletes its parts, and skips some when it falls behind); the live view read every data file of the run to its
+        end, and none is missing or was not followed (its "data file" line not recognised, A4). The channels' lines
+        (rate x evtTime_max, 6 digits each) must show the loss too, beyond their rounding, so that a total that counts
+        otherwise never fails a run. In a thread: it looks at the files."""
+        if a.display_dir or state.phase != "finished" or state.run_time is None or not a.complete:
+            return ""
+        if not all(os.path.isfile(p) for p in state.data_files):
+            return ""
+        followed = {os.path.realpath(f.path) for f in a.followers}
+        for folder, prefix in {(os.path.dirname(p), m[1]) for p in state.data_files
+                               if (m := re.match(r"(run\d+_file)\d+_", os.path.basename(p)))}:
+            if any(name.startswith(prefix) and name.endswith(".dat")
+                   and os.path.realpath(os.path.join(folder, name)) not in followed for name in os.listdir(folder)):
+                return ""
+        n, counted = a.stats.totals()["waveforms"], state.events
+        tmax = state.evt_time_max if state.evt_time_max is not None and math.isfinite(state.evt_time_max) else 0.0
+        per_channel = sum(rate * tmax for rate, _, _ in state.channel_rates.values() if math.isfinite(rate))
+        if counted <= n or per_channel - n < 1 + 2e-5 * per_channel:
+            return ""
+        return (f"testDAQ counted {counted} waveforms, the data files hold {n}: {counted - n} were not written "
+                "(a full disk? testDAQ does not check its writes)")
+
     def _ended(self, a: Active) -> int | None:
         """testDAQ's exit code once the wrapper has ended, None while it runs."""
         if a.proc is not None:
@@ -781,8 +811,16 @@ class RunManager:
             state.errors.append("the run ended while the web server was not watching; testDAQ's exit code is unknown")
         elif code < 0:
             state.errors.insert(0, f"testDAQ was ended by signal {-code}" + (" (Kill)" if a.killed_by else ""))
-        if a.overdue:                       # it ran on past its run time: failed, whatever its exit code (1.12)
+        try:                                # fewer waveforms written than testDAQ counted: failed (1.6)
+            lost = await asyncio.to_thread(self._missing_waveforms, a, state)
+        except Exception as err:            # the run ends all the same
+            lost = ""
+            a.problems.append(f"could not compare the data files with testDAQ's count: {err!r}")
+        if lost:
             state.phase = "failed"
+            state.errors.insert(0, lost)
+        if a.overdue:                       # it ran on past its run time: failed, whatever its exit code (1.12)
+            state.phase = "failed"          # (after 1.6's check, so that its reason comes first)
             state.errors.insert(0, a.overdue)
         ended_at = time.time()
         if a.reattached:                    # it may have ended while no server watched: when the wrapper said so (L15)
@@ -795,7 +833,7 @@ class RunManager:
                  f", {n} waveforms in the first {self._share(a)} of the run's data (the live view's count is incomplete: "
                  f"it reads for {self.station.settings.finish_read_s} s at most after a run; the data files are complete)")
         end = f"ended {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(ended_at))}: {state.phase}" + (
-            count if state.phase == "finished" else "")
+            count if state.phase == "finished" else f": {lost}" if lost else "")
         for data_path in list(a.side_confs):
             self._write_side_conf(a, data_path, end)
         summary = {"run_folder": a.run_dir, "gui_version": __version__, "command": a.command, "note": a.note,

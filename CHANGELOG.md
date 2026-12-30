@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.66 (2026-12-31)
+
+- A run that lost waveforms ends failed (1.6): a run whose data files hold fewer waveforms than testDAQ counted (a full disk) now ends failed with the reason, and the sequence stops (before, such a run was called finished)
+
 ## v1.0.65 (2026-12-31)
 
 - Renamed testDAQ copies count as running (1.5): a renamed testDAQ copy (testDAQ_reclimit, testDAQ.before_*) now counts as a running testDAQ, so the page and a sequence no longer start a second testDAQ on the same cards

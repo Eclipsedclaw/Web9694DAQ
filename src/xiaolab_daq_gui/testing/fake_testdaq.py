@@ -6,10 +6,13 @@ channel. Options imitate the readout problems of run00001 (2026-10-28) and failu
 
     python -m xiaolab_daq_gui.testing.fake_testdaq -c testdaq.conf [--short 0.1] [--missing 0.02]
         [--rate 1.0] [--pulse 300] [--fail link:3 | fw:2 | trigger] [--seed 1] [--part-bytes N]
+        [--disk-full-after N]
 
 --pulse AMP puts a pulse of up to AMP ADC counts at the trigger (sample 2*pulse_pre) into half of the
 waveforms: below the pedestal, or above it on channels with positive polarity. --part-bytes N starts a new
 data file (file0001, ...) once the last one holds more than N bytes, as testDAQ does at 2 GiB.
+--disk-full-after N: the disk is full after N bytes of data; as testDAQ (it does not check its writes,
+testDAQ.cpp processBlock) the rest is counted, not written, and the run ends with exit code 0.
 
 Ctrl-C or SIGTERM ends the run cleanly, like the patched testDAQ; a second signal ends it at once.
 """
@@ -18,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import math
 import os
 import re
 import signal
@@ -64,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fail", default=None, help="link:N, fw:N (board N, from 1) or trigger")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--part-bytes", type=int, default=2 << 30, help="a new data file after this many bytes (2 GiB)")
+    ap.add_argument("--disk-full-after", type=int, default=None, metavar="N",
+                    help="a full disk after N bytes of data: the rest is counted but not written (1.6)")
     args = ap.parse_args(argv)
 
     say(f"Reading configuration from: {args.config}")
@@ -161,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     rng = np.random.default_rng(args.seed)
     rate = args.rate or (1.0 if g.trigmode == 3 else 2.0)
     out, part, in_file = None, 0, 0
+    room = math.inf if args.disk_full_after is None else args.disk_full_after     # bytes the disk still takes
 
     def open_part():
         path = os.path.join(g.rawdataFileDir, f"run{run_number:05d}_file{part:04d}_{time.strftime('%Y%m%d_%H%M%S')}.dat")
@@ -223,8 +230,11 @@ def main(argv: list[str] | None = None) -> int:
                 wave[at:] += (1 if b.pulsePolarity >> c & 1 else -1) * args.pulse * rng.uniform(0.3, 1.0) * shape
             samples = np.clip(np.rint(wave), 0, 16383).astype("<u2")
             if out is not None:
-                out.write(HEADER.pack((0xB1 << 24) | (24 + 2 * nsamps), chid, ttt, tbusy[chid]))
-                out.write(samples.tobytes())
+                data = HEADER.pack((0xB1 << 24) | (24 + 2 * nsamps), chid, ttt, tbusy[chid]) + samples.tobytes()
+                if len(data) > room:            # a full disk: the part that fits, nothing after it, no error
+                    data = data[:int(room)]
+                room -= len(data)
+                out.write(data)
                 in_file += 24 + 2 * nsamps
             tot_bytes += 24 + 2 * nsamps
             n_evt += 1
