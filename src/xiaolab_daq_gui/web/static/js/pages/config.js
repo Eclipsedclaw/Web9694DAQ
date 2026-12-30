@@ -89,7 +89,7 @@ export function configPage(root, app) {
   page.appendChild(h("div.page-head", h("h1", t("Configuration")), path, dirty));
   const notice = viewerNotice(app, t("You are watching: the configuration is read-only. Operators edit it."));
   if (notice) page.appendChild(notice);
-  // what needs a look in the configuration loaded (1.4): notes under the title; no box (and no gap) when all is well
+  // what needs a look in the configuration loaded (1.4, 2.1): notes under the title; no box (and no gap) when all is well
   const warnings = h("div", { style: "display:contents" });
   page.appendChild(warnings);
   page.appendChild(h("div.toolbar",
@@ -552,7 +552,7 @@ export function configPage(root, app) {
     clear(warnings, failed ? h("div.notice.warn", icon("alert"), h("span.grow",
       t("When the server started, {path} could not be loaded ({why}): these are the built-in defaults. Open… the configuration of the next runs before starting one.",
         { path: failed.path, why: failed.why }))) : null,
-    moved ? h("div.notice.warn", icon("alert"), h("span.grow",
+      moved ? h("div.notice.warn", icon("alert"), h("span.grow",
       t("The raw data folder in this file, {was}, is the folder of a run: new runs would have been made inside it. It is {now} now (not saved yet).",
         { was: moved.was, now: moved.now }))) : null);
   }

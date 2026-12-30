@@ -8,6 +8,11 @@ the new version.
 
 ## Unreleased
 
+## v1.0.46 (2026-12-31)
+
+- More than 16 boards refused at Open (2.6): Open… refuses a configuration with more than 16 boards, which before blocked every edit
+- Line widths and comments of the configuration code, no change in behaviour
+
 ## v1.0.45 (2026-12-31)
 
 - Save never overwrites a run's record (1.9): Save refuses any .conf inside a run's folder, so a run's record is never overwritten, also after its .dat files are purged
