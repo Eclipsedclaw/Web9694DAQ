@@ -8,6 +8,14 @@ the new version.
 
 ## Unreleased
 
+## v1.0.89 (2026-12-31)
+
+- Test suite fixes (F3, F5, F6, F7, F19, F20): the tests never contact the cards (they use a stand-in for ping), and they use their own 8-card configuration, so they give the same result on every computer
+- A test checks the service settings build.sh writes, including that an update never stops a running testDAQ (F6)
+- Every script of the page is checked to load without a syntax error, and the test notes no longer list browser checks that the repository does not contain (F7)
+- The test of the record limit over a server restart checks its value, not only that the line is there (F19)
+- Tests with a time limit pass on a busy computer: each limit now lies halfway between the right time and the wrong one (F20)
+
 ## v1.0.88 (2026-12-31)
 
 - Chinese page texts completed (E13, E19, E20): the waveform tooltip's baseline, min and max and one activity-log text are now in Chinese, 9 entries the page no longer used are removed, and the test now checks every activity text and fails on an unused entry

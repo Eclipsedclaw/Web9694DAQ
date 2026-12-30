@@ -276,7 +276,7 @@ class SignInWaitTests(WebTestCase):
         t0 = time.monotonic()
         r = await login(PASSWORD)
         self.assertEqual(r.status, 200, await r.text())
-        self.assertLess(time.monotonic() - t0, 1.5)     # at once, not after the wrong tries still held (6 s)
+        self.assertLess(time.monotonic() - t0, 3)       # at once, not after the wrong tries still held (6 s): halfway (F20)
         answers = [await t for t in tries]
         self.assertEqual(sorted(a.status for a in answers), [401, 429, 429])
         self.assertIn("try again in", (await next(a for a in answers if a.status == 429).json())["error"])

@@ -210,6 +210,28 @@ class BuildScriptTests(unittest.TestCase):
         self.assertEqual(self.started(), [f"v1.0.0 {self.dest}/SJTU_XIAOLAB", f"v1.0.1 {self.dest}/SJTU_XIAOLAB"])
         self.assertEqual(self.opt(), ["XIAOLAB_DAQ_WEB"])
 
+    def test_service_unit(self):
+        """The service unit build.sh writes (F6): a restart stops only the server, never testDAQ (KillMode=process:
+        a run goes on over an update), files shared with the group (UMask=0002), restarted after a crash, the
+        account, the port and the workspace given; an update without options keeps all of them."""
+        ws = os.path.join(self.dir, "workspace")
+        os.makedirs(os.path.join(ws, "ad9694daqtrigchain"))
+        self.build("--service-user", ME.pw_name, "--port", "8799", "--workspace", ws)
+
+        def lines():
+            return [line for line in read(self.unit).splitlines() if line and not line.startswith("#")]
+        first = lines()
+        for line in (f"User={ME.pw_name}", f"ExecStart={self.dest}/run_web.sh serve --host 127.0.0.1 --port 8799",
+                     "KillMode=process", "UMask=0002", "Restart=on-failure", "Type=simple",
+                     f"Environment=XIAOLAB_DAQ_WORKSPACE={os.path.realpath(ws)}", "WantedBy=multi-user.target"):
+            self.assertIn(line, first)
+        self.assertEqual(len([line for line in first if line.startswith("ExecStart=")]), 1)
+        self.assertFalse([line for line in first if line.startswith(("KillMode=", "UMask=")) and
+                          line not in ("KillMode=process", "UMask=0002")])
+        self.version("1.0.1")
+        self.build()                                    # an update: the same unit, account, port and workspace
+        self.assertEqual((self.installed(), lines()), ("v1.0.1", first))
+
     def test_build_sh_test_mode_stays_inside(self):
         """In the test mode build.sh refuses every folder outside the test folder, before it changes anything."""
         outside = os.path.join(self.dir, "outside")

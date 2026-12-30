@@ -38,7 +38,7 @@ from xiaolab_daq_gui.web import converter as converter_module
 from xiaolab_daq_gui.web.files import DataFiles, RunRecords, envelope, measure, reference_lines
 from xiaolab_daq_gui.web.settings import PROJECT, ServerSettings, load_settings, save_settings
 from xiaolab_daq_gui.web.station import Station, default_config
-from tests.test_core import lab_conf_with_pulse_lim, pulse_lim_lines
+from tests.test_core import lab_conf_with_pulse_lim, lab_config, pulse_lim_lines
 
 TMP = os.environ.get("XIAOLAB_DAQ_TEST_TMP", os.path.join(os.path.dirname(__file__), "..", ".test_tmp"))
 # real data and programs, when present: in XIAOLAB_DAQ_WORKSPACE, else in the folder above this one
@@ -302,7 +302,7 @@ class WebTestCase(unittest.IsolatedAsyncioTestCase):
         self._env = {k: os.environ.get(k) for k in ("XDG_CONFIG_HOME", "XDG_STATE_HOME")}
         os.environ["XDG_CONFIG_HOME"] = os.path.join(self.root, "config")
         os.environ["XDG_STATE_HOME"] = os.path.join(self.root, "state")
-        cfg = load_config(USER_CONF)[0] if os.path.exists(USER_CONF) else default_config()
+        cfg = lab_config()                 # the same 8 cards on every computer, not this computer's testdaq.conf (F5)
         cfg.global_config.rawdataFileDir = os.path.join(self.root, "raw")
         cfg.global_config.daqruntime = 4
         self.conf = os.path.join(self.root, "test.conf")
@@ -384,7 +384,19 @@ class RoleTests(WebTestCase):
         self.assertEqual(r.status, 401)
         await self.login("view1")
         self.assertEqual((await c.post("/api/run/start", headers=CHANGE)).status, 403)
+        log = os.environ["XIAOLAB_DAQ_TEST_PING_LOG"]
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(log)
         self.assertEqual((await c.post("/api/links/check", headers=CHANGE)).status, 200)    # viewers may ping
+        for _ in range(100):                    # the check ends in about a moment: the stand-in answers at once
+            await asyncio.sleep(0.05)
+            if not self.station.links.running:
+                break
+        self.assertFalse(self.station.links.running)
+        with open(log) as f:                    # the stand-in of tests/stubs got every card, the real ping none (F3)
+            pinged = sorted(line.split()[-1] for line in f)
+        self.assertEqual(pinged, sorted(b.address for b in self.station.cfg.boards))
+        self.assertEqual({r["ok"] for r in self.station.links.view()["results"]}, {False})
         await self.login("oper1")
         self.assertEqual((await (await c.get("/api/me")).json())["role"], "operator")
         self.assertEqual((await c.get("/api/run/preview")).status, 200)
@@ -482,6 +494,7 @@ class ConfFolderTests(WebTestCase):
 class RunTests(WebTestCase):
     convert_to_root = True
 
+    @unittest.skipUnless(os.access(RAW2ROOT, os.X_OK), "needs raw2root_new: the run's ROOT conversion is part of the test")
     async def test_whole_run(self):
         """An operator starts a run; a viewer's page follows it live; run.json, ROOT, files afterwards."""
         await self.login("oper1")
@@ -966,7 +979,8 @@ class FinishTests(WebTestCase):
         self.assertIs(summary["live_stats_complete"], False)
         self.assertEqual(summary["bytes_in_files"], os.path.getsize(dat))
         self.assertLess(summary["bytes_read"], summary["bytes_in_files"])
-        self.assertLess(self.took(run_dir, "run.json"), 4)                  # 1 s and a margin; all of it: ~10 s
+        # 1 s when right, ~10 s when the rest is read too: the limit lies halfway, so a busy computer passes (F20)
+        self.assertLess(self.took(run_dir, "run.json"), 6)
         # the counts are those of the records read; the newest triggers are not settled, else the waveforms of
         # theirs not read yet would count as missing
         with open(dat, "rb") as f:
@@ -1030,9 +1044,10 @@ class FinishTests(WebTestCase):
             with open(os.path.join(run_dir, "run.json")) as f:
                 summary = json.load(f)
             self.assertEqual((summary["waveforms_in_files"], summary["live_stats_complete"]), (None, False))
-        # the second run began within 1 s (reading) + 0.3 s (pause) and a margin of the first one's end
+        # the second run began within 1 s (reading) + 0.3 s (pause) of the first one's end, not after ~10 s of reading
+        # all of it: the limit lies halfway, so a busy computer passes (F20)
         gap = os.path.getmtime(os.path.join(second, "testdaq.conf")) - os.path.getmtime(os.path.join(first, "testdaq.exit"))
-        self.assertLess(gap, 4)
+        self.assertLess(gap, 6)
 
 
 class SequenceTests(WebTestCase):
@@ -1556,6 +1571,7 @@ class RecordLimitWebTests(WebTestCase):
         self.assertEqual(summary["phase"], "finished")
         for path in [os.path.join(run_dir, "testdaq.conf")] + [d[:-4] + ".conf" for d in summary["data_files"]]:
             self.assertEqual(self.lines(path)[:2], ({brd: 1}, 0), path)
+            self.assertEqual(load_config(path)[0].board_by_id(brd).pulse_lim, 2000, path)     # its value too (F19)
             checked += 1
         with open(summary["data_files"][0][:-4] + ".conf", encoding="utf-8") as f:
             self.assertRegex(f.read(), r"(?m)^# ended .*: finished")                   # written by the new server
@@ -1967,6 +1983,30 @@ class PageTests(WebTestCase):
         unused = sorted(k for k in zh if k not in used and
                         not any(v in code for v in (k, json.dumps(k, ensure_ascii=False)[1:-1], k.replace("'", "\\'"))))
         self.assertEqual(unused, [])
+
+
+class PageScriptTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node") or shutil.which("nodejs"), "needs node (Node.js)")
+    def test_every_script_parses(self):
+        """Every script of the page parses (F7): a syntax error in any of them leaves the page blank or without
+        a tab. The scripts index.html loads with a plain <script> are read as classic scripts, all others as ES
+        modules (app.js and what it imports). Through stdin: node --check of a file does not look at an ES
+        module's syntax (node 22 passed a broken one)."""
+        node = shutil.which("node") or shutil.which("nodejs")
+        with open(STATIC / "index.html", encoding="utf-8") as f:
+            classic = {m for m in re.findall(r'<script src="/static/([^"?]+)', f.read())}
+        scripts = sorted(os.path.relpath(p, STATIC) for p in glob.glob(str(STATIC / "**" / "*.js"), recursive=True))
+        self.assertIn("js/app.js", scripts)
+        self.assertTrue(classic and classic <= set(scripts), classic)
+        bad = []
+        for name in scripts:
+            kind = "commonjs" if name in classic else "module"
+            with open(STATIC / name, "rb") as f:
+                p = subprocess.run([node, f"--input-type={kind}", "--check"], stdin=f, capture_output=True, timeout=60)
+            if p.returncode:
+                err = p.stderr.decode(errors="replace").splitlines()
+                bad.append(f"{name}: " + next((line for line in err if "Error" in line), err[-1] if err else "?"))
+        self.assertEqual(bad, [])
 
 
 if __name__ == "__main__":

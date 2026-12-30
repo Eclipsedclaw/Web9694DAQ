@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stand-in for ping in the tests (finding F3 of 2026-12-30): the link check of the page pings every card of the
+# configuration, and the tests use the lab's configuration, so the real ping reached the lab's cards. tests/__init__.py
+# puts this folder first on PATH. It contacts nothing: it notes its arguments in $XIAOLAB_DAQ_TEST_PING_LOG and
+# answers as a card that does not reply.
+[ -n "${XIAOLAB_DAQ_TEST_PING_LOG:-}" ] && echo "$*" >> "$XIAOLAB_DAQ_TEST_PING_LOG"
+echo "ping: replaced in the tests (no contact with the cards)" >&2
+exit 1
