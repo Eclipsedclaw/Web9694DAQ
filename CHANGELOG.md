@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.105 (2026-12-31)
+
+- A card that fails read-back shows error (A5): a card that fails testDAQ's read-back check shows "error" with the reason, not "configured"
+
 ## v1.0.104 (2026-12-31)
 
 - A data-file line with stuck text is followed (A4): a data file whose name line has board-library text stuck to its end is still followed

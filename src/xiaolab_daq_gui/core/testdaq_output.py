@@ -31,6 +31,7 @@ PATTERNS = {
     "configuring": re.compile(r"^configuring para"),
     "status": re.compile(r"my_ad9694\[j\]\.getStatus = (?P<status>\d+)"),
     "not_configured": re.compile(r"board is not configured correctly"),
+    "readback_failed": re.compile(r"^read-back check FAILED"),     # the record limit's check (v1.0.41), of this card
     "run_not_started": re.compile(r"board run not started due to preivous error! SIP (?P<ip>\S+)"),
     "board_running": re.compile(r"^brd (?P<ip>\S+) running =(?P<running>\d)"),
     "waiting_trigger": re.compile(r"^waited (?P<s>\d+) second, still no first ext trigger"),
@@ -176,6 +177,9 @@ class OutputParser:
             elif board is not None:             # not configured: this card, whatever the next lines say
                 self._failed = board
                 self._fail(board, f"not configured (status {m['status']})")
+        elif name == "readback_failed":     # testDAQ checks a card right after its status line (A5: it stayed configured)
+            n = self._opened
+            self._fail(self.state.boards[n] if 0 <= n < len(self.state.boards) else None, text)
         elif name == "run_not_started":
             self._fail(self._board(m["ip"]), "run not started")
         elif name == "board_running":

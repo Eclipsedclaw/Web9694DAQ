@@ -158,5 +158,21 @@ class GluedDataFileLineTests(unittest.TestCase):
                                                    "/x/run00008_file0000_a.dat", "./raw/notes"])
 
 
+# ---- A5 ----
+class ReadBackFailedTests(unittest.TestCase):
+    """A5: testDAQ's read-back check of the record limit (since v1.0.41) can fail on a card; the run does not start,
+    but the card still showed "configured"."""
+
+    def test_card_shows_the_failure(self):
+        fail = ["board 2 pulse_lim (reg 0x03), try 3: 32500 -> 1200  (expected 32500 -> 1200)",
+                "  ch0_threshold (reg 0x6): 100 -> 101  (.conf 100)  DIFFERENT",
+                "  use_dynamicBase (reg 0x0f): 1 -> 1  (expected 1 = moving baseline on)",
+                "read-back check FAILED in 3 tries, run not started"]
+        s = parse(HEAD + fail, 1)
+        self.assertEqual([(b.brdID, b.state) for b in s.boards], [(1, "configured"), (2, "error")])
+        self.assertEqual(s.boards[1].message, "read-back check FAILED in 3 tries, run not started")
+        self.assertEqual(s.errors, ["read-back check FAILED in 3 tries, run not started"])
+
+
 if __name__ == "__main__":
     unittest.main()
