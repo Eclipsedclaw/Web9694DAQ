@@ -1951,6 +1951,14 @@ class PageTests(WebTestCase):
                  "not read out", "no waveform"}                                    # why a combined trace is missing
         used |= {"ok", "failed", "mismatch", "unchecked", "unreadable", "cancelled", "exists", "damaged",   # conversions
                  "queued", "running", "cancelling", "done"}                                      # jobs
+        # the activity log (Users page: t(a.action)): the action of every station.activity(user, action, ...) call
+        # (E13); the one action made from a value, "run ended: <phase>", with the phases a run ends in
+        py = "".join(open(p, encoding="utf-8").read() for p in glob.glob(str(PROJECT / "src" / "**" / "*.py"),
+                                                                           recursive=True))
+        actions = re.findall(r"""\.activity\(\s*[^,()]+(?:\([^()]*\))?\s*,\s*(f?)(["'])((?:\\.|(?!\2).)*)\2""", py)
+        self.assertEqual(len(actions), py.count(".activity("), "a station.activity call this test cannot read")
+        self.assertEqual(sorted(text for f, _, text in actions if f), ["run ended: {state.phase}"])
+        used |= {text for f, _, text in actions if not f} | {"run ended: finished", "run ended: failed"}
         missing = sorted(text for text in used if text not in zh)
         self.assertEqual(missing, [])
 

@@ -485,6 +485,7 @@
  "convert a .dat file to ROOT, build its events, save events as text, or analyze a ROOT file with the DAQ_YY scripts": "把 .dat 文件转换为 ROOT、构建事例、把事例存为文本，或用 DAQ_YY 脚本分析 ROOT 文件",
  "convert a .dat file to ROOT, or analyze a ROOT file with the DAQ_YY scripts": "把 .dat 文件转换为 ROOT，或用 DAQ_YY 脚本分析 ROOT 文件",
  "converting · {p} %": "转换中 · {p} %",
+ "could not delete the parts of a run shown live only": "无法删除仅实时显示的运行留下的分段文件",
  "could not follow the run of the server before": "无法继续跟踪上一个服务器的运行",
  "could not load the configuration file at start: the built-in defaults are used": "启动时无法加载配置文件：使用内置的默认配置",
  "could not read the last run's record": "无法读取上一次运行的记录",
