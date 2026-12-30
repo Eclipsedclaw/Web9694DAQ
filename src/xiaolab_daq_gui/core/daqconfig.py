@@ -631,9 +631,10 @@ def check_config(cfg: DaqConfig, check_paths: bool = True, base: str | None = No
     run = run_folder_of(folder)
     if run is not None:     # e.g. a run's own NAME.conf used as the configuration (1.4, B2)
         (err if g.writeRawFile else warn)(
-            "global.rawdataFileDir", f"the raw data folder {folder} is inside the folder of run {os.path.basename(run)}: "
-            "new runs would be made inside that run, where the live analysis and the cleanup do not look; take "
-            f"{os.path.dirname(run) or '.'} as the raw data folder")
+            "global.rawdataFileDir",
+            f"the raw data folder {folder} is inside the folder of run {os.path.basename(run)}: new runs would be made "
+            f"inside that run, where the live analysis and the cleanup do not look; take {os.path.dirname(run) or '.'} "
+            "as the raw data folder")
 
     if not cfg.boards:
         err("boards", "no board in board_config")

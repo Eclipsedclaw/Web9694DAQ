@@ -8,13 +8,14 @@ import threading
 import unittest
 from dataclasses import asdict
 
-from xiaolab_daq_gui.core.daqconfig import BoardConfig, ConfigError, check_config, config_to_text, load_config, save_config
+from xiaolab_daq_gui.core.daqconfig import (BoardConfig, ConfigError, check_config, config_to_text, load_config,
+                                             save_config)
 from xiaolab_daq_gui.web.settings import ServerSettings, load_settings, save_settings
 from xiaolab_daq_gui.web.station import default_config
 from tests.test_core import LAB_CONF
 from tests.test_web import CHANGE, STATIC, TMP, WebTestCase
 
-GBK = "# 数据 源\n".encode("gbk")              # a note in GBK: not UTF-8 (0xCA 0xFD cannot start a UTF-8 letter)
+GBK = "# 数据 源\n".encode("gbk")              # a note in GBK: not UTF-8 (0xCA 0xFD is no UTF-8 letter)
 
 
 def page_script(name: str) -> str:
@@ -129,7 +130,8 @@ class RunFolderConfTests(WebTestCase):
         self.assertEqual(c["raw_moved"], {"was": dat, "now": raw})               # for the page's note
         self.assertTrue(c["dirty"])                                              # changed, not saved
         self.assertEqual([p for p in c["problems"] if p["where"] == "global.rawdataFileDir"], [])
-        record = self.run_conf(os.path.join(self.station.settings.runs_folder(), "20261228_183620", "testdaq.conf"), dat)
+        record = os.path.join(self.station.settings.runs_folder(), "20261228_183620", "testdaq.conf")
+        record = self.run_conf(record, dat)
         r = await self.client.post("/api/config/open", json={"path": record}, headers=CHANGE)
         self.assertEqual((await r.json())["config"]["global"]["rawdataFileDir"], raw)      # the run's record too
         mine = (await r.json())["config"]                                        # the run's folder chosen by hand:
@@ -169,7 +171,8 @@ class RunRecordSaveTests(WebTestCase):
         self.assertEqual(r.status, 200, await r.text())                          # opened, a threshold changed, Save
         c = await r.json()
         c["config"]["boards"][0]["thresholds"][0] = 450
-        self.assertEqual((await self.client.put("/api/config", json={"config": c["config"]}, headers=CHANGE)).status, 200)
+        r = await self.client.put("/api/config", json={"config": c["config"]}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
         r = await self.client.post("/api/config/save", json={}, headers=CHANGE)
         self.assertEqual(r.status, 400, await r.text())
         with open(record, encoding="utf-8") as f:
@@ -300,7 +303,7 @@ class StartFileTests(WebTestCase):
             self.assertEqual(status, 400, (bad, text))
             self.assertIn("not saved", text, bad)
         self.assertEqual((self.station.settings.config_file, load_settings().config_file), (self.conf, self.conf))
-        fifo =os.path.join(self.root, "pipe.conf")               # refused at once: it blocked the whole server
+        fifo = os.path.join(self.root, "pipe.conf")              # refused at once: it blocked the whole server
         os.mkfifo(fifo)
         status, _ = await self.put_settings({"config_file": fifo})
         self.assertEqual(status, 400)
@@ -319,7 +322,8 @@ class StartFileTests(WebTestCase):
         self.assertEqual((c["path"], c["config"]["global"]["writeRawFile"]), ("", 0))        # the built-in defaults
         self.assertEqual(c["load_error"]["path"], gbk)                                       # and the page says why
         self.assertIn("UTF-8", c["load_error"]["why"])
-        self.assertTrue([a for a in self.station.activity_log if a["action"].startswith("could not load the configuration")])
+        self.assertTrue([a for a in self.station.activity_log
+                         if a["action"].startswith("could not load the configuration")])
         home = self.home_conf(66)                                 # "~/" saved by an older version: loaded now (1.7)
         save_settings(ServerSettings(**{**asdict(self.station.settings), "config_file": "~/d7q6_start.conf"}))
         await self.client.close()
@@ -328,8 +332,8 @@ class StartFileTests(WebTestCase):
         self.assertEqual((c["path"], c["config"]["global"]["daqruntime"], c["load_error"]), (home, 66, None))
 
     async def test_2_1_open_system_files(self):
-        """D3: a file under /proc shows the size 0, so Open…'s 1 MB check passed it, and /proc/self/pagemap was read on
-        for ever in the server's event loop."""
+        """D3: a file under /proc shows the size 0, so Open…'s 1 MB check passed it, and /proc/self/pagemap was read
+        on for ever in the server's event loop."""
         await self.login("oper1")
         for path in ("/proc/self/status", "/proc/self/pagemap"):
             r = await self.client.post("/api/config/open", json={"path": path}, headers=CHANGE)
