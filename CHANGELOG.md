@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.104 (2026-12-31)
+
+- A data-file line with stuck text is followed (A4): a data file whose name line has board-library text stuck to its end is still followed
+
 ## v1.0.103 (2026-12-31)
 
 - testDAQ's fatal errors are kept (A3): when testDAQ cannot open its data file or reports a wrong event size, the run's errors say so, not only "exit code 1"
