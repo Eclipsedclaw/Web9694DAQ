@@ -3,9 +3,10 @@ section 3c: the reviewer's IDs B7, B8, B10, B11, B16, B19, D9, D10, D11, E16), e
 
 import json
 import os
+import re
 import unittest
 
-from xiaolab_daq_gui.core.daqconfig import check_config, valid_ip_suffix
+from xiaolab_daq_gui.core.daqconfig import ConfigError, check_config, config_from_text, config_to_text, valid_ip_suffix
 from tests.test_core import lab_config
 from tests.test_d7q6_page import PageScriptCase
 from tests.test_web import CHANGE, WebTestCase
@@ -21,6 +22,31 @@ class IpDigitTests(unittest.TestCase):
         cfg = lab_config()
         cfg.boards[0].IP = "6٣.19"
         self.assertIn("board 1.IP", {p.where for p in check_config(cfg, check_paths=False) if p.level == "error"})
+
+
+class FileKeyTests(unittest.TestCase):
+    def test_b16_duplicate_key_refused(self):
+        """B16: a setting written twice in a group took the last value without a word; libconfig, testDAQ's reader,
+        refuses the whole file (checked with libconfig 9.2.0), so the page's reader now does too, with the line."""
+        text = config_to_text(lab_config())
+        twice = text.replace("daqruntime=4;", "daqruntime=4;\n  daqruntime=9;", 1)
+        with self.assertRaisesRegex(ConfigError, r"line \d+: daqruntime is set a second time in its group"):
+            config_from_text(twice)
+        board = re.sub(r"(brdID=\d+;)", r'\1\n    IP="63.19";', text, count=1)
+        with self.assertRaisesRegex(ConfigError, "IP is set a second time"):
+            config_from_text(board)
+
+    def test_b16_unknown_keys_noted(self):
+        """B16: settings this page does not know vanished on Save without a note; they are now named when the file
+        is read (runNumber, which the server writes into a run's record, is not one of them)."""
+        text = config_to_text(lab_config(), run_number=75)
+        text = text.replace("daqruntime=4;", "daqruntime=4;\n  newSetting=1;", 1)
+        text = re.sub(r"(brdID=\d+;)", r"\1\n    gain=3;", text, count=1) + "\nextra_group = { x = 1; };\n"
+        cfg, notes = config_from_text(text)
+        self.assertEqual(cfg, config_from_text(config_to_text(lab_config()))[0])      # the settings read as before
+        self.assertEqual(notes, ["not settings this page knows, not kept when the file is saved: extra_group, "
+                                 "global_config.newSetting, board 1.gain"])
+        self.assertEqual(config_from_text(config_to_text(lab_config(), run_number=75))[1], [])
 
 
 class RequestErrorTests(WebTestCase):
