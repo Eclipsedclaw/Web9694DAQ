@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.78 (2026-12-31)
+
+- Run start: the reason and the time (D7Q8): while a run is starting and testDAQ has no data file yet, the empty plots say "Run started 9 s ago, testDAQ sets up the boards (about 20 s)", counting up every second; after 60 s they add that this takes longer than usual and that the run's log on the Run page may say why (your answer on card D7Q8)
+
 ## v1.0.77 (2026-12-31)
 
 - An install cut off between its moves (review): after an install cut off between its two moves, the next build.sh first puts the earlier build back in its folder instead of deleting it

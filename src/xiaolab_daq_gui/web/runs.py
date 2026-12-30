@@ -1141,6 +1141,7 @@ class RunManager:
                "runtime": a.cfg.global_config.daqruntime, "bandwidth": _nan_none(s.bandwidth),
                "bandwidth_point": a.bandwidth[-1] if a.bandwidth else None, "events": s.events,
                "data_files": [] if a.display_dir else files, "display_only": bool(a.display_dir),
+               "has_data_file": bool(a.followers),  # before testDAQ's first data file (or part) it sets up the boards (D7Q8)
                "write_raw": bool(a.cfg.global_config.writeRawFile) and not a.display_dir,
                "stop_sent_at": a.stop_sent_at, "stopped_by": a.stopped_by, "kill_after_s": KILL_AFTER_S,
                "now": time.time(), "reattached": a.reattached, "errors": (s.errors + a.problems)[-5:],
