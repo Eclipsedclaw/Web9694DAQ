@@ -20,3 +20,8 @@ version = {attr = "xiaolab_daq_gui.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+# the page (HTML, scripts, styles, translations, pictures) and the READMEs: build.sh copies src/ as it is, but
+# pip install . or a wheel takes only Python files without this
+[tool.setuptools.package-data]
+xiaolab_daq_gui = ["web/static/**/*", "web/README.md", "core/README.md"]

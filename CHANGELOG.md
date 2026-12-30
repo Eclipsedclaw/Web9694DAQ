@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.86 (2026-12-31)
+
+- pip install includes the page (F16): pyproject.toml lists the page files (web/static) and the two READMEs, so pip install . or a wheel ships the web page too (build.sh was not affected: it copies src/ as it is)
+
 ## v1.0.85 (2026-12-31)
 
 - setup.sh and build.sh use the same Python (F15): both use /usr/bin/python3 unless PYTHON=... says otherwise, so the tests run on the Python of the service; setup.sh refuses a PYTHON that does not exist and says when the existing SJTU_XIAOLAB environment was made from another Python, with the command to make it again
