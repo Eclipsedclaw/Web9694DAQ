@@ -38,7 +38,12 @@ def ping(address: str, timeout_s: float = 1.0) -> tuple[bool, float | None, str]
 
 
 def running_programs(names: tuple[str, ...] = ("testDAQ",)) -> list[tuple[int, str]]:
-    """(pid, command line) of every process whose program name is in names, except this one."""
+    """(pid, command line) of every process whose program name starts with one of names, except this one (1.5, A1:
+    the exact name missed the renamed test builds testDAQ_reclimit, testDAQ_585a6c6f and testDAQ.before_*, so a second
+    testDAQ could start on the same cards). The name is argv[0]'s, in full, or the program file's (/proc/PID/exe: also
+    under another argv[0] or through a link; readable for this account's processes only). Not the kernel's name
+    (comm): it is cut to 15 characters, and a script gets its file's name there, so a testDAQ_check.sh would block
+    every start. A testDAQ only named in the arguments (an editor, tail of a log) does not count."""
     found = []
     for entry in os.listdir("/proc"):
         if not entry.isdigit() or int(entry) == os.getpid():
@@ -48,7 +53,14 @@ def running_programs(names: tuple[str, ...] = ("testDAQ",)) -> list[tuple[int, s
                 argv = f.read().split(b"\0")
         except OSError:
             continue
-        if argv and argv[0] and os.path.basename(argv[0].decode(errors="replace")) in names:
+        if not (argv and argv[0]):              # a kernel thread, or a process that has ended (zombie)
+            continue
+        programs = [os.path.basename(argv[0].decode(errors="replace"))]
+        try:
+            programs.append(os.path.basename(os.readlink(f"/proc/{entry}/exe")))
+        except OSError:                         # another account's process
+            pass
+        if any(p.startswith(n) for p in programs for n in names):
             found.append((int(entry), " ".join(a.decode(errors="replace") for a in argv if a)))
     return found
 
