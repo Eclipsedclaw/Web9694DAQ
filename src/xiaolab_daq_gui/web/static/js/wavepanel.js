@@ -19,7 +19,7 @@ import { get, post } from "./api.js";
 import { T, t } from "./i18n.js";
 import { ADC_MAX, MV_PER_ADC, SAMPLE_NS, WavePlot, XYPlot, fmtTime } from "./plots.js";
 import { Ring, SampleHistogram, envelope, measure, powerSpectrum, scaledPower, spectrumDb } from "./dsp.js";
-import { basename, chip, chooseFile, clear, fail, fmtInt, fmtNum, h, icon, runCards, segmented, setText, splitter, store } from "./ui.js";
+import { basename, chip, chooseFile, clear, fail, fmtInt, fmtNum, h, icon, runCards, segmented, setText, splitter, store, toast } from "./ui.js";
 import { channelPicker, defaultChannels, rangesText } from "./chanpick.js";
 import { combinedView } from "./combined.js";
 
@@ -678,6 +678,12 @@ export function wavePanel(app, { onBoard } = {}) {
       const kind = aggKind();
       view = await get("/api/live/waveforms", { channels: sel.join(","), full: 1, board: boardSel.value, agg: kind || undefined, n: kind ? avgN : undefined });
     } catch (err) {
+      // nothing kept: the page says why, and Pause is let go, so the plots go on live (E9: it said "paused: the
+      // records kept at Pause" with nothing kept, zoom and Measure had nothing to work on, and no message came)
+      if (my === freezing && !gone && paused && source === "live") {
+        toast(t("Pause could not keep the records ({err}): the plots go on live", { err: err && err.message ? err.message : String(err) }), "error");
+        setPaused(false);
+      }
       return;
     }
     if (my !== freezing || gone || !paused || source !== "live") return;

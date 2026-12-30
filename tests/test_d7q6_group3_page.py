@@ -331,6 +331,28 @@ class RunEndTests(PageCase):
         self.assertEqual(out, {"running": ["7 s ago"], "ended": [], "errors": []})
 
 
+class PauseCopyTests(PageCase):
+    def test_e9_pause_that_kept_nothing_says_so(self):
+        """E9: Pause asks the server for every sample of the plots shown; when that failed, the page said "paused: the
+        records kept at Pause" with nothing kept (zoom and Measure then had nothing to work on), and no message. Now it
+        says why, and Pause is let go: the plots go on live, and Pause can be pressed again."""
+        out = self.run_page(PANEL + r"""
+            localStorage.setItem("xiaolab.wave.sel.1", "[0]");
+            const app = { state: { run: RUN, config: { config: { boards: [CARD] } } } };
+            globalThis.answer = (url) => (url.includes("full=1") ? reply(500, { error: "the records could not be read" })
+                                                                : reply(200, liveView([record(0)])));
+            const panel = wavePanel(app);
+            await sleep(100);
+            const pause = byText(panel.controls, "BUTTON", "Pause");
+            pause.fire("click");
+            await sleep(300);
+            done({ toasts: toastTexts(), pressed: pause.getAttribute("aria-pressed"),
+                   paused: panel.el.children[0].textContent.includes("paused") });
+        """)
+        self.assertEqual(out, {"toasts": ["Pause could not keep the records (the records could not be read): the plots go on live"],
+                               "pressed": "false", "paused": False, "errors": []})
+
+
 # the pages, for the tests of app.js: each notes that it was made and what it was told
 RESYNC_STUBS = {f"pages/{p}.js": ('export function %sPage() { globalThis.seen.made.push("%s"); '
                                   'return { update(type) { globalThis.seen.updates.push(type); } }; }\n') % (p, p)
