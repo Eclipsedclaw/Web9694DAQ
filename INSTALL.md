@@ -33,7 +33,7 @@ Back to the [README](README.md).
 
 5. The service: `sudo systemctl status xiaolab-daq-web`, `sudo systemctl restart xiaolab-daq-web`, its log `sudo journalctl -u xiaolab-daq-web`. Remove everything with `sudo systemctl disable --now xiaolab-daq-web; sudo rm -rf /opt/XIAOLAB_DAQ_WEB /usr/local/bin/xiaolab-daq-web /etc/systemd/system/xiaolab-daq-web.service`.
 
-`./build.sh --help` lists the options (another folder, `--port`, `--no-service`, ...). The build installs only the files in `wheels/`, so it needs no network, and it never writes into this folder; if a build fails, the earlier one is put back. The desktop window of v0.0.5 and earlier (`/opt/XIAOLAB_DAQ_GUI`, command `xiaolab-daq-gui`) is not touched; remove it with `sudo rm -rf /opt/XIAOLAB_DAQ_GUI /usr/local/bin/xiaolab-daq-gui` when nobody needs it.
+`./build.sh --help` lists the options (another folder, `--port`, `--no-service`, ...). The build installs only the files in `wheels/`, so it needs no network, and it never writes into this folder. A new build is made beside the running one (`/opt/XIAOLAB_DAQ_WEB.new`) and takes its place just before the restart; if the build fails, or the new server does not start, the earlier one is put back (and started again). The desktop window of v0.0.5 and earlier (`/opt/XIAOLAB_DAQ_GUI`, command `xiaolab-daq-gui`) is not touched; remove it with `sudo rm -rf /opt/XIAOLAB_DAQ_GUI /usr/local/bin/xiaolab-daq-gui` when nobody needs it.
 
 To try the page from this folder without the service, as yourself and on another port: `./run_web.sh serve --port 8766` (your own settings and accounts; turn on the simulator on the Settings page to run without the cards).
 

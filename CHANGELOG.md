@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.54 (2026-12-31)
+
+- Update built beside the running one (1.2): an update is built beside the running build and takes its place just before the restart; if the new server does not start, the earlier build is back and runs again (before, build.sh took the running build away while it built)
+
 ## v1.0.53 (2026-12-31)
 
 - build.sh refuses during a run sequence (1.1): build.sh refuses to install while a run sequence is going, and says what to do; --force builds anyway (before, an install ended a running sequence without a word)

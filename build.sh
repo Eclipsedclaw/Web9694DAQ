@@ -25,8 +25,9 @@
 # (KillMode=process: testDAQ is not stopped with the server), so building again during a run is safe.
 # BUILD_INFO in FOLDER records the version and the git commit of this folder (read only: git writes
 # nothing here). The build uses only the packages in wheels/ (setup.sh downloads them from pypi.org),
-# so it needs no network, and it never writes into this folder. Building again replaces the earlier build;
-# if anything fails, the earlier build is put back.
+# so it needs no network, and it never writes into this folder. Building again makes the new build in
+# FOLDER.new, beside the earlier one, and swaps the two just before the restart; if anything fails, or the
+# new server does not start, the earlier build is put back (and started again).
 #
 # Check a build, as your normal user:  ./run_tests.sh --build /opt/NAME
 # Remove it all:   sudo systemctl disable --now xiaolab-daq-web; sudo rm -rf /opt/NAME
@@ -43,7 +44,7 @@ service=1 service_user="" port="" admin="" unit_dir="$test_root/etc/systemd/syst
 unit_name=xiaolab-daq-web.service
 python="${PYTHON:-/usr/bin/python3}"
 marker="XIAOLAB DAQ GUI build"                  # first line of BUILD_INFO: only such folders are replaced
-systemctl=systemctl
+systemctl=systemctl tick=1                      # tick: seconds between two looks at the service
 force=0                                         # --force: build also while a run sequence is going
 
 fail() { echo "build.sh: $*" >&2; exit 1; }
@@ -55,7 +56,7 @@ if [ -n "$test_root" ]; then
     [ "$(id -u)" != 0 ] || fail "XIAOLAB_BUILD_TEST is for the tests, never as root"
     [ "$test_root" != / ] && [ "$(realpath -e "$test_root" 2>/dev/null)" = "$test_root" ] && [ -x "$test_root/systemctl" ] \
         || fail "XIAOLAB_BUILD_TEST: $test_root is not the full path of a test folder with a stand-in systemctl"
-    systemctl="$test_root/systemctl"
+    systemctl="$test_root/systemctl" tick=0
 fi
 
 while [ $# -gt 0 ]; do
@@ -80,6 +81,7 @@ case "$name" in
     *) dest="$(realpath -m "$test_root/opt/$name")" ;;
 esac
 old="$dest.previous"
+new="$dest.new"
 link="$bin_dir/$command"
 unit="$unit_dir/$unit_name"
 systemd=0                                       # really install and restart the service (root, the real place)
@@ -97,6 +99,7 @@ case "$src/" in "$dest"/*) fail "FOLDER must not contain the source folder $src"
 [ -w "$(dirname "$dest")" ] || fail "cannot write in $(dirname "$dest"): run it with sudo"
 if [ -e "$dest" ] && ! is_build "$dest"; then fail "$dest exists and is not a build of this project; not touching it"; fi
 if [ -e "$old" ] && ! is_build "$old"; then fail "$old exists and is not a build of this project; not touching it"; fi
+if [ -e "$new" ] && ! is_build "$new"; then fail "$new exists and is not a build of this project; not touching it"; fi
 if [ "$make_link" = 1 ]; then
     [ -d "$bin_dir" ] && [ -w "$bin_dir" ] || fail "cannot write in $bin_dir: run it with sudo, or choose --bin-dir"
     if [ -e "$link" ] && [ ! -L "$link" ]; then fail "$link exists and is not a link; not replacing it"; fi
@@ -177,44 +180,72 @@ if command -v git >/dev/null 2>&1 && [ -d "$src/.git" ]; then
     fi
 fi
 
-# ---- build; on any failure the earlier build is put back ----
-moved_old=0 created=0 finished=0
+# ---- build in FOLDER.new: the build in FOLDER stays as it is, as the server runs from it (and starts the programs
+# of every run from it). Just before the restart the two swap places; the earlier build waits in FOLDER.previous until
+# the new server runs. If anything fails, or the new server does not start, the earlier build is put back ----
+created=0 moved_old=0 swapped=0 restarted=0 finished=0 unit_was=""
+# the server runs when its service stays active for 6 s: after a failed start systemd waits 5 s (RestartSec) before
+# it tries again, and the service is not active in between
+server_up() {
+    for _ in 1 2 3 4 5 6; do sleep "$tick"; "$systemctl" is-active --quiet "$unit_name" || return 1; done
+}
+swap() {        # the new build into FOLDER, the earlier one to FOLDER.previous
+    if [ -e "$dest" ]; then mv -T "$dest" "$old"; moved_old=1; fi
+    mv -T "$new" "$dest"
+    swapped=1
+}
 cleanup() {
     [ "$finished" = 1 ] && return
-    if [ "$created" = 1 ]; then rm -rf "$dest"; fi
-    if [ "$moved_old" = 0 ]; then
+    set +e                                      # put back all that can be
+    if [ "$swapped" = 1 ] && mv -T "$dest" "$new"; then swapped=0; fi
+    if [ "$swapped" = 0 ] && [ "$moved_old" = 1 ] && mv -T "$old" "$dest"; then moved_old=back; fi
+    if [ "$swapped" = 0 ] && [ "$created" = 1 ]; then rm -rf "$new"; fi
+    if [ -n "$unit_was" ]; then printf '%s\n' "$unit_was" > "$unit"; "$systemctl" daemon-reload; fi
+    if [ "$swapped" = 1 ] || [ "$moved_old" = 1 ]; then
+        echo "build.sh: the earlier build could not be put back: see $dest and $old" >&2
+    elif [ "$moved_old" != back ]; then
         echo "build.sh: the build failed; nothing was installed" >&2
-    elif mv "$old" "$dest"; then
+    elif [ "$restarted" = 0 ]; then
         echo "build.sh: the build failed; the earlier build is back in $dest" >&2
+    elif "$systemctl" restart "$unit_name" && server_up; then
+        echo "build.sh: the earlier build is back in $dest, and its server runs again" >&2
     else
-        echo "build.sh: the build failed; the earlier build is in $old" >&2
+        echo "build.sh: the earlier build is back in $dest, but its server does not start either: see sudo journalctl -u $unit_name" >&2
     fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP PIPE               # Ctrl-C, kill, a dropped ssh session: clean up too
 echo "Building $dest from $src with $("$python" -V 2>&1)"
-[ -e "$old" ] && rm -rf "$old"
-if [ -e "$dest" ]; then mv "$dest" "$old"; moved_old=1; fi
-mkdir "$dest"
+rm -rf "$old" "$new"                            # left by an install that was cut off (checked above: builds)
+mkdir "$new"
 created=1
+echo "$marker" > "$new/BUILD_INFO"              # a build of this project, also if cut off
 
 # 1. Python environment, from wheels/ only (no network; no pip.conf may add other sources)
 export PIP_CONFIG_FILE=/dev/null
 unset PIP_INDEX_URL PIP_EXTRA_INDEX_URL PIP_FIND_LINKS PIP_NO_INDEX
-"$python" -m venv --prompt SJTU_XIAOLAB "$dest/SJTU_XIAOLAB"
-py="$dest/SJTU_XIAOLAB/bin/python"
+"$python" -m venv --prompt SJTU_XIAOLAB "$new/SJTU_XIAOLAB"
+py="$new/SJTU_XIAOLAB/bin/python"
 "$py" -m pip --disable-pip-version-check install --no-cache-dir --quiet --root-user-action=ignore \
     --no-index --find-links "$src/wheels" -r "$src/requirements.lock"
+# its own scripts (pip, activate, ...) name the folder it was made in: they get FOLDER's ("$py" needs no change)
+"$py" -I - "$new/SJTU_XIAOLAB" "$dest/SJTU_XIAOLAB" <<'PY'
+import pathlib, sys
+made, final = sys.argv[1], sys.argv[2]
+for p in [pathlib.Path(made, "pyvenv.cfg"), *pathlib.Path(made, "bin").iterdir()]:
+    if p.is_file() and not p.is_symlink() and made.encode() in p.read_bytes():
+        p.write_bytes(p.read_bytes().replace(made.encode(), final.encode()))
+PY
 
 # 2. the code and the page, compiled here once, so that no user has to write .pyc files
-mkdir "$dest/src"
-cp -R "$src/src/xiaolab_daq_gui" "$dest/src/"
-find "$dest/src" -name __pycache__ -prune -exec rm -rf {} +
-"$py" -m compileall -q "$dest/src" >/dev/null
-cp "$src/run_web.sh" "$src/README.md" "$src/INSTALL.md" "$src/CHANGELOG.md" "$src/requirements.lock" "$dest/"
+mkdir "$new/src"
+cp -R "$src/src/xiaolab_daq_gui" "$new/src/"
+find "$new/src" -name __pycache__ -prune -exec rm -rf {} +
+"$py" -m compileall -q "$new/src" >/dev/null
+cp "$src/run_web.sh" "$src/README.md" "$src/INSTALL.md" "$src/CHANGELOG.md" "$src/requirements.lock" "$new/"
 
 # 3. check the build: the code loads from it, with its packages, and the page is complete
-version="$(cd "$dest" && env -i PATH=/usr/bin:/bin PYTHONPATH="$dest/src" "$py" -B -c '
+version="$(cd "$new" && env -i PATH=/usr/bin:/bin PYTHONPATH="$new/src" "$py" -B -c '
 import sys
 import xiaolab_daq_gui
 import uproot, aiohttp
@@ -224,7 +255,7 @@ if not xiaolab_daq_gui.__file__.startswith(sys.argv[1] + "/"):
 for need in ("index.html", "js/app.js", "i18n/zh.json", "vendor/uplot/uPlot.iife.min.js"):
     if not (STATIC / need).is_file():
         sys.exit("the page lacks " + need)
-print(xiaolab_daq_gui.__version__)' "$dest/src")"
+print(xiaolab_daq_gui.__version__)' "$new/src")"
 
 # 4. build record, permissions, the command
 {
@@ -237,22 +268,21 @@ print(xiaolab_daq_gui.__version__)' "$dest/src")"
     echo "packages: $(grep -v '^#' "$src/requirements.lock" | tr '\n' ' ')"
     if [ "$service" = 1 ]; then echo "service:  $unit_name as $service_user on port $port"; fi
     if [ "$service" = 1 ]; then echo "programs: ${workspace:-none given: set the program paths on the Settings page, or build with --workspace DIR}"; fi
-} > "$dest/BUILD_INFO"
-chmod -R a+rX,go-w "$dest"
+} > "$new/BUILD_INFO"
+chmod -R a+rX,go-w "$new"
 before=""
 if [ "$make_link" = 1 ]; then
     before="$(readlink "$link" 2>/dev/null || true)"
     ln -sfn "$dest/run_web.sh" "$link"
 fi
-finished=1
-if [ "$moved_old" = 1 ]; then rm -rf "$old"; fi
 echo "Built $dest (XIAOLAB DAQ v$version, commit $revision)."
 if [ -n "$before" ] && [ "$before" != "$dest/run_web.sh" ]; then
     echo "Note: $command started $before until now; from now on it starts this build"
 fi
 
-# 5. the service: written, then (as root, in the real place) enabled and restarted with the new build
+# 5. the service: written, then (as root, in the real place) enabled, and the swap with the restart right after it
 if [ "$service" = 1 ]; then
+    if [ "$systemd" = 1 ] && [ -f "$unit" ]; then unit_was="$(cat "$unit")"; fi    # put back if the new one fails
     tmp_unit="$(mktemp "$unit_dir/.$unit_name.XXXXXX")"
     cat > "$tmp_unit" <<UNIT
 # Made by $src/build.sh on $(date '+%Y-%m-%d %H:%M:%S'); build.sh writes it again on every build.
@@ -284,13 +314,17 @@ UNIT
     if [ "$systemd" = 1 ]; then
         "$systemctl" daemon-reload
         "$systemctl" enable "$unit_name" >/dev/null 2>&1
+        swap
+        restarted=1
         "$systemctl" restart "$unit_name"
-        sleep 2
-        if "$systemctl" is-active --quiet "$unit_name"; then
+        if server_up; then
             echo "The service $unit_name runs (as $service_user, port $port)."
-        else
+        elif [ "$moved_old" = 1 ]; then
+            fail "the new server did not start; see: sudo systemctl status $unit_name; sudo journalctl -u $unit_name"
+        else            # the first build: nothing to go back to
             echo "build.sh: the service did not start; see: sudo systemctl status $unit_name; sudo journalctl -u $unit_name" >&2
         fi
+        finished=1
         if [ -n "$admin" ]; then
             if runuser -u "$service_user" -- "$dest/run_web.sh" user list | grep -q "^$admin "; then
                 echo "The account $admin exists already."
@@ -303,6 +337,9 @@ UNIT
         echo "Wrote $unit (systemd left alone: --unit-dir)."
     fi
 fi
+if [ "$swapped" = 0 ]; then swap; fi           # no restart (--no-service, --unit-dir): swapped now
+finished=1
+rm -rf "$old"
 
 echo
 echo "Open the page:  on your computer  ssh -L $port:localhost:$port $(hostname -s 2>/dev/null || echo THIS_SERVER)   then  http://localhost:$port"
