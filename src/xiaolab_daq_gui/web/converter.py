@@ -11,6 +11,8 @@ The queue is kept in root_queue.json, so a server restart goes on with it.
 The same queue builds NAME_events.root (every card per trigger, core/eventbuild.py; after a run when the setting
 build_events is on, after its conversions, or when asked on the Tools page): written as NAME_events.root.part,
 renamed when the builder's own check (every waveform of the .dat file is in one event) has run.
+
+Neither is asked for or begins unless its disk has room for its file and a margin kept free for the data (no_room).
 """
 
 from __future__ import annotations
@@ -56,6 +58,38 @@ def events_names(dat: str) -> tuple[str, str]:
 
 MAX_WAITING = 64            # jobs waiting at most (A20: one guest queued 2000), and per user
 MAX_WAITING_PER_USER = 16
+
+# Room on the disk (1.13, D5): a conversion or event build is asked for, and begins, only when the disk it writes on
+# has room for its file and a margin that stays free for the data being taken (testDAQ does not check its writes: a
+# full disk loses data unseen, 1.6). Its file is taken as ROOM_FACTOR x its .dat: raw2root_new wrote 0.41-1.03 x the
+# .dat on simulated noise (1.03 with 3990-sample records), 0.84 x on the lab's runs, the event builder 0.32-0.40 x.
+# The margin: testDAQ writes up to about 100 MB/s (180 GB in 30 minutes) and a 30-minute lab run is 70-120 GB, so
+# 200 GB keep room for more than one whole run at its highest rate; on a small disk 10 % of it (a 256 GB disk: 26 GB).
+ROOM_FACTOR = 1.1
+ROOM_MARGIN = 200e9
+ROOM_MARGIN_SHARE = 0.10
+
+
+def _size(n: float) -> str:
+    return f"{n / 1e9:,.1f} GB" if n >= 1e8 else f"{n / 1e6:,.1f} MB"
+
+
+def no_room(dat: str, out: str) -> str:
+    """Why the disk of out has no room for the file made from dat and the margin, or "" when it has. A disk that
+    cannot be asked counts as having room: the writing then says what is wrong."""
+    folder = os.path.dirname(os.path.abspath(out))
+    while not os.path.isdir(folder) and os.path.dirname(folder) != folder:     # a run's root folder: made with its
+        folder = os.path.dirname(folder)                                       # first file
+    try:
+        disk = shutil.disk_usage(folder)
+        need = ROOM_FACTOR * os.path.getsize(dat)
+    except OSError:
+        return ""
+    margin = min(ROOM_MARGIN, ROOM_MARGIN_SHARE * disk.total)
+    if disk.free >= need + margin:
+        return ""
+    return (f"not enough free space for {os.path.basename(out)}: {_size(disk.free)} free on its disk; it needs about "
+            f"{_size(need)}, and {_size(margin)} stay free for the data being taken")
 
 
 def part_name(final: str) -> str:
@@ -149,6 +183,9 @@ class RootConverter:
         if self.queued(dat, "build"):
             raise ConvertError(f"the events of {os.path.basename(dat)} are being built already")
         self._check_request(dat, by)
+        why = no_room(dat, out)             # (1.13)
+        if why:
+            raise ConvertError(why)
         os.makedirs(workdir, exist_ok=True)
         self.add_builds([dat], workdir, window_ns, config, by=by)
         return out
@@ -175,6 +212,9 @@ class RootConverter:
         if self.queued(dat):
             raise ConvertError(f"{os.path.basename(dat)} is being converted already")
         self._check_request(dat, by)
+        why = no_room(dat, root)            # (1.13)
+        if why:
+            raise ConvertError(why)
         os.makedirs(workdir, exist_ok=True)
         self.add([dat], workdir, program, by=by)
 
@@ -262,6 +302,11 @@ class RootConverter:
             return
         os.makedirs(workdir, exist_ok=True)
         log = open(os.path.join(workdir, "raw2root.log"), "a", encoding="utf-8")
+        why = no_room(dat, root)            # again when it begins, after a run too: other files took room meanwhile
+        if why:                             # (1.13, D5)
+            self._record(job, "", "failed", -1, -1, why, log)
+            log.close()
+            return
         try:
             os.makedirs(os.path.dirname(root), exist_ok=True)      # a run folder's root folder, made with its first file
         except OSError as err:
@@ -329,6 +374,11 @@ class RootConverter:
             return
         os.makedirs(workdir, exist_ok=True)
         log = open(os.path.join(workdir, "eventbuild.log"), "a", encoding="utf-8")
+        why = no_room(dat, out)             # (1.13, D5), as a conversion
+        if why:
+            self._record(job, "", "failed", -1, -1, why, log)
+            log.close()
+            return
         try:
             os.makedirs(os.path.dirname(out), exist_ok=True)       # where the run's ROOT files go
         except OSError as err:
