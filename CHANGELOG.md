@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.70 (2026-12-31)
+
+- A run the server cannot follow is shown (2.4): when a restarted server cannot follow the run going (its testdaq.conf cannot be read), the Run page and the activity log say so, and the folder that testDAQ writes into is kept until it ends (before: silent, and the folder was deleted)
+
 ## v1.0.69 (2026-12-31)
 
 - Start with a full state disk (2.5): when current_run.json cannot be written right after Start (a full state disk), the run goes on and shows this as a problem of the run, instead of Start answering with an error for a run that was going
