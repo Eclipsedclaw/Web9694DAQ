@@ -20,8 +20,8 @@ from dataclasses import asdict, fields
 from xiaolab_daq_gui import __version__
 from xiaolab_daq_gui.core.daqconfig import (CHANNELS, CTRL_MODES, GLOBAL_SPECS, IP_PREFIX, MODE_USES, PULSE_LIM_SPEC,
                                             THRESHOLD_SPEC, TRIG_MODES, BoardConfig, ConfigError, DaqConfig,
-                                            GlobalConfig, check_config, clean_note, load_config, pulse_lim_value,
-                                            raw_folder, read_note, run_folder_of, save_config)
+                                            GlobalConfig, check_config, clean_note, config_from_text, note_from_text,
+                                            pulse_lim_value, raw_folder, read_config_text, run_folder_of, save_config)
 from xiaolab_daq_gui.core.system import memory
 from xiaolab_daq_gui.web.accounts import Accounts, Sessions
 from xiaolab_daq_gui.web.converter import RootConverter
@@ -125,10 +125,11 @@ class Station:
         self.cfg, self.cfg_path, self.cfg_notes = default_config(), "", []
         self.run_note = ""          # the user's note, kept with the configuration and with every run
         self.raw_moved = None       # {was, now}: the file opened held a run's own folder as its raw data folder (1.4)
+        self.cfg_load_error = None  # {path, why}: the file of the settings could not be loaded at start (2.1, 1.7)
         # the version starts at a number of this start (A19: it restarted at 1, so an edit of a page of the server
         # before could pass as made on this version and undo a change made in the file meanwhile)
         self.cfg_dirty, self.cfg_version = False, int(time.time() * 1000) % 2 ** 40
-        self._open_config(self.settings.config_file, quiet=True)
+        self._load_start_config()
         self.runs = RunManager(self)
         self.sequence = SequenceManager(self)
         self.converter = RootConverter(self)
@@ -222,17 +223,46 @@ class Station:
                 "sequence": self.sequence.view()}
 
     # ---- the configuration of the next run ----
-    def _open_config(self, path: str, quiet: bool = False) -> None:
-        try:
-            cfg, notes = load_config(path)
-        except (OSError, ConfigError):
-            if not quiet:
-                raise
-            return
-        self.raw_moved = self._raw_out_of_run(cfg, path)
-        self.cfg, self.cfg_path, self.cfg_notes, self.cfg_dirty = cfg, path, notes, self.raw_moved is not None
-        self.run_note = read_note(path)
+    def _read_config(self, path: str) -> tuple:
+        """A configuration file as the page takes it, read once by the one reader (2.1): (configuration, notes, its
+        note, raw_moved); ConfigError or OSError when it cannot be."""
+        text = read_config_text(path)
+        cfg, notes = config_from_text(text)
+        return cfg, notes, note_from_text(text), self._raw_out_of_run(cfg, path)
+
+    def _use_config(self, path: str, loaded: tuple) -> None:
+        cfg, notes, note, moved = loaded
+        self.cfg, self.cfg_path, self.cfg_notes, self.cfg_dirty = cfg, path, notes, moved is not None
+        self.run_note, self.raw_moved, self.cfg_load_error = note, moved, None
         self.cfg_version += 1
+
+    def _load_start_config(self) -> None:
+        """The file of the setting "testdaq.conf loaded at start". One that cannot be loaded leaves the built-in
+        defaults, and the page says why: a file that was not UTF-8 made the server fail at every start, and "~/x.conf"
+        was not loaded at all, without a word (2.1, 1.7: B1, B5)."""
+        path = os.path.expanduser(self.settings.config_file)
+        try:
+            self._use_config(path, self._read_config(path))
+        except (OSError, ValueError) as err:        # a ConfigError is a ValueError
+            why = err.strerror if isinstance(err, OSError) and err.strerror else str(err)
+            self.cfg_load_error = {"path": path, "why": why}
+            self.activity("server", "could not load the configuration file at start: the built-in defaults are used",
+                          f"{path}: {why}")
+
+    def _check_start_config(self, value: str) -> tuple[str, tuple]:
+        """The setting "testdaq.conf loaded at start" before it is saved: "~" expanded, a full path, a file that loads;
+        else a 400, and the setting is not saved. (It was saved first and its file loaded quietly, so the next start
+        failed, or ran on the built-in defaults: 2.1, 1.7: B1, B5.)"""
+        path = os.path.expanduser(value)
+        if not os.path.isabs(path):
+            raise ValueError("testdaq.conf loaded at start: give the full path of the file (from / or ~/); not saved")
+        try:
+            return path, self._read_config(path)
+        except OSError as err:
+            raise ValueError(f"testdaq.conf loaded at start: cannot read {path}: {err.strerror or err}; "
+                             "not saved") from None
+        except ConfigError as err:
+            raise ConfigError(f"testdaq.conf loaded at start: {err}; not saved") from None
 
     @staticmethod
     def _raw_out_of_run(cfg: DaqConfig, path: str) -> dict | None:
@@ -253,7 +283,7 @@ class Station:
     def config_payload(self) -> dict:
         cfg = self.cfg
         return {"version": self.cfg_version, "path": self.cfg_path, "dirty": self.cfg_dirty, "notes": self.cfg_notes,
-                "note": self.run_note, "raw_moved": self.raw_moved,
+                "note": self.run_note, "raw_moved": self.raw_moved, "load_error": self.cfg_load_error,
                 "config": config_to_dict(cfg),
                 "problems": [asdict(p) for p in check_config(cfg, check_paths=not self.settings.use_simulator,
                                                              base=self.cfg_base())],
@@ -342,7 +372,7 @@ class Station:
             save_config(self.cfg, path, note=self.run_note)
         except OSError as err:          # a folder that is not there or not writable, a name too long: said so (S3)
             raise ConfigError(f"cannot write {path}: {err.strerror or err}") from None
-        self.cfg_path, self.cfg_dirty, self.raw_moved = path, False, None
+        self.cfg_path, self.cfg_dirty, self.raw_moved, self.cfg_load_error = path, False, None, None
         self.activity(user, "saved the configuration", path)
         self._config_changed()
         return path
@@ -351,14 +381,13 @@ class Station:
         path = os.path.abspath(os.path.expanduser(path))
         if not os.path.exists(path):
             raise FileNotFoundError(f"{path} does not exist")
-        if not os.path.isfile(path):
-            raise ConfigError(f"{path} is not a file")
-        if os.path.getsize(path) > 1 << 20:     # a testdaq.conf is a few kB (A17: any file was read whole)
-            raise ConfigError(f"{path} is too large for a configuration (more than 1 MB)")
+        # the one reader: a file, at most 1 MB, not under /proc or /sys (A17; D3: a /proc file showed the size 0, and
+        # /proc/self/pagemap was read on for ever in the server's event loop)
         try:
-            self._open_config(path)
+            loaded = self._read_config(path)
         except OSError as err:          # a name too long, a file it may not read: said so, no 500 (S3)
             raise ConfigError(f"cannot read {path}: {err.strerror or err}") from None
+        self._use_config(path, loaded)
         self.activity(user, "opened a configuration", path)
         self._config_changed()
 
@@ -377,6 +406,9 @@ class Station:
             if key in ADMIN_ONLY and not is_admin:
                 raise PermissionError(f"only admins may change {key}")
             setattr(new, key, coerce(key, value, getattr(new, key)))
+        loaded = None
+        if "config_file" in changes:    # its file is loaded before the setting is saved (2.1, 1.7)
+            new.config_file, loaded = self._check_start_config(new.config_file)
         old = self.settings
         save_settings(new)              # saved first: settings that could not be saved are not used (L22)
         self.settings = new
@@ -384,7 +416,7 @@ class Station:
         if changed:
             self.activity(user, "changed settings", ", ".join(changed))
         if "config_file" in changed and not self.cfg_dirty and self.runs.active is None:
-            self._open_config(new.config_file, quiet=True)
+            self._use_config(new.config_file, loaded)
         if "guests" in changed and not new.guests:
             self.drop_clients(lambda c: c.user is None)
         self.publish({"type": "settings", "settings": self.settings_payload()})
