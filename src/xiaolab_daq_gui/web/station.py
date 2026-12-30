@@ -228,6 +228,8 @@ class Station:
         note, raw_moved); ConfigError or OSError when it cannot be."""
         text = read_config_text(path)
         cfg, notes = config_from_text(text)
+        if len(cfg.boards) > MAX_BOARDS:    # the edits refuse more, so every edit after it failed (2.6, B15)
+            raise ConfigError(f"{path} has {len(cfg.boards)} boards: the page takes at most {MAX_BOARDS}")
         return cfg, notes, note_from_text(text), self._raw_out_of_run(cfg, path)
 
     def _use_config(self, path: str, loaded: tuple) -> None:

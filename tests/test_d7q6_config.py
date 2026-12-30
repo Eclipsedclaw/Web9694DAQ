@@ -8,7 +8,7 @@ import threading
 import unittest
 from dataclasses import asdict
 
-from xiaolab_daq_gui.core.daqconfig import ConfigError, check_config, config_to_text, load_config, save_config
+from xiaolab_daq_gui.core.daqconfig import BoardConfig, ConfigError, check_config, config_to_text, load_config, save_config
 from xiaolab_daq_gui.web.settings import ServerSettings, load_settings, save_settings
 from xiaolab_daq_gui.web.station import default_config
 from tests.test_core import LAB_CONF
@@ -178,6 +178,29 @@ class RunRecordSaveTests(WebTestCase):
         r = await self.client.post("/api/config/save", json={"path": os.path.join(self.root, "raw", "template.conf")},
                                    headers=CHANGE)
         self.assertEqual(r.status, 200, await r.text())                          # beside the run folders: as before
+
+
+class TooManyBoardsTests(WebTestCase):
+    """2.6 (B15): the limit of 16 boards was checked on edits only: after Open… of a file with more, every edit (also
+    the Run page's "Write the .dat file" switch) answered "at most 16 boards"."""
+
+    async def test_2_6_more_than_16_boards_refused(self):
+        await self.login("oper1")
+        cfg = default_config()
+        cfg.boards = [BoardConfig(n + 1, f"{n + 1}.19") for n in range(18)]
+        many = os.path.join(self.root, "eighteen.conf")
+        save_config(cfg, many)
+        boards = len(self.station.cfg.boards)
+        r = await self.client.post("/api/config/open", json={"path": many}, headers=CHANGE)
+        self.assertEqual(r.status, 400, await r.text())
+        self.assertIn("at most 16", (await r.json())["error"])
+        self.assertEqual((self.station.cfg_path, len(self.station.cfg.boards)), (self.conf, boards))   # as before
+        c = await (await self.client.get("/api/config")).json()
+        c["config"]["global"]["writeRawFile"] = 1
+        r = await self.client.put("/api/config", json={"config": c["config"], "base": c["version"]}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())                          # the edits go on
+        r = await self.client.put("/api/settings", json={"changes": {"config_file": many}}, headers=CHANGE)
+        self.assertEqual(r.status, 400, await r.text())                          # nor loaded at start
 
 
 def in_time(test, fn, *args):
