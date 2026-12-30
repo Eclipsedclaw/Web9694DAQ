@@ -60,7 +60,15 @@ export function settingsPage(root, app) {
     }
     const el = h("input.input", { value: String(v ?? ""), disabled: !can, type: kind === "int" ? "number" : "text",
                                   style: kind === "int" ? "width:120px" : "width:min(640px,100%)",
-                                  oninput: () => mark(kind === "int" ? Number(el.value) : el.value),
+                                  oninput: () => {
+                                    if (kind !== "int") { mark(el.value); return; }
+                                    // an empty or half-typed number is not saved: Number("") is 0, and an emptied
+                                    // "reading after a run" was saved as 0 (1.3, B4); the field stays marked
+                                    const raw = el.value.trim(), ok = raw !== "" && !el.validity.badInput && Number.isFinite(Number(raw));
+                                    el.classList.toggle("invalid", !ok);
+                                    if (ok) mark(Number(raw));
+                                    else { delete changes[key]; saveBtn.disabled = !Object.keys(changes).length; }
+                                  },
                                   placeholder: key === "runs_dir" ? t("empty = {path}", { path: app.state.settings.runs_folder })
                                     : key === "conf_dir" ? t("empty = {path}", { path: "/" }) : "" });
     if (kind !== "int" && kind !== "text") el.classList.add("mono");

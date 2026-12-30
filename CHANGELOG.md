@@ -8,6 +8,11 @@ the new version.
 
 ## Unreleased
 
+## v1.0.42 (2026-12-31)
+
+- Empty number fields are not sent as 0 (1.3): an emptied or half-typed number field on the Configuration page is no longer sent as 0 (before, an emptied threshold became threshold 0 without a word), and the Check warns about thresholds below 10
+- Test only: saved and restarted run sequences keep pulse_lim in every run (44d2d6c)
+
 ## v1.0.41 (2026-12-28)
 
 - Optional per-board record limit pulse_lim (card D5Q7)
