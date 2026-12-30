@@ -248,13 +248,17 @@ export function splitter(a, b, { key, vertical = true, initial = 0.5, min = 80 }
       apply();
       window.dispatchEvent(new Event("resize"));
     };
+    // the drag ends however it ends: the button let go, a touch the browser takes over (pointercancel) or a capture
+    // lost (E15: only pointerup ended it, so after a touch drag the divider stayed stuck to the pointer)
+    const ends = ["pointerup", "pointercancel", "lostpointercapture"];
     const up = () => {
       handle.classList.remove("dragging");
       handle.removeEventListener("pointermove", move);
+      for (const type of ends) handle.removeEventListener(type, up);
       store(`split.${key}`, ratio.toFixed(3));
     };
     handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", up, { once: true });
+    for (const type of ends) handle.addEventListener(type, up);
   });
   handle.addEventListener("dblclick", () => { ratio = initial; apply(); store(`split.${key}`, null); window.dispatchEvent(new Event("resize")); });
   handle.addEventListener("keydown", (e) => {

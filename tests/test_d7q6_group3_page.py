@@ -1,0 +1,148 @@
+"""One test for each item of the page part of group 3 of the full check of 2026-12-30 (card D7Q6, report
+/HDD/jiancheng/report/261230_web9694daq_check, section 3), each failing on v1.0.88 (5ab27a5), the code before its fix.
+The names give the report's item (E3, E4, ..., B12, B17, B18).
+
+The page's own scripts run in node (Node.js), with the stand-in for the browser of tests/test_d7q8.py (the wave panel,
+the pages; the plots stubbed) or of tests/test_d7q6_page.py (app.js and its live connection), each with what these
+tests need more (MORE); without node the tests are skipped."""
+
+import json
+import os
+import shutil
+import subprocess
+import types
+import unittest
+
+from xiaolab_daq_gui.web.settings import ServerSettings
+from xiaolab_daq_gui.web.station import Station, default_config
+from tests import test_d7q6_page, test_d7q8
+from tests.test_web import STATIC, TMP
+
+NODE = shutil.which("node") or shutil.which("nodejs")
+
+# More of a browser, after either stand-in (it uses their classes): contains, insertBefore, an event fired on an
+# element, pointer capture, a field's validity, the tab's visibility, the computed style; and finding elements.
+MORE = r"""
+FakeNode.prototype.contains = function (n) { for (; n; n = n.parentNode) if (n === this) return true; return false; };
+FakeNode.prototype.insertBefore = function (c, ref) {
+  if (c.parentNode) c.parentNode.removeChild(c);
+  const i = ref ? this.childNodes.indexOf(ref) : -1;
+  c.parentNode = this;
+  if (i < 0) this.childNodes.push(c); else this.childNodes.splice(i, 0, c);
+  return c;
+};
+FakeNode.prototype.fire = function (type, ev = {}) {
+  for (const fn of [...(this.listeners[type] || [])]) fn({ type, target: this, preventDefault() {}, stopPropagation() {}, ...ev });
+};
+FakeElement.prototype.setPointerCapture = function () {};
+FakeElement.prototype.releasePointerCapture = function () {};
+Object.defineProperty(FakeElement.prototype, "validity", { get() { return { badInput: false }; }, configurable: true });
+document.activeElement = null;
+document.hidden = false;
+for (const [name, value] of Object.entries({
+  getComputedStyle: () => ({ getPropertyValue: () => "" }),
+  dispatchEvent: globalThis.dispatchEvent || (() => true),
+})) Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+
+// the elements under el (el too) that pass test, depth first
+export function findAll(el, test) {
+  const out = [];
+  const walk = (n) => { if (n instanceof FakeElement && test(n)) out.push(n); n.childNodes.forEach(walk); };
+  walk(el);
+  return out;
+}
+export const byClass = (el, name) => findAll(el, (n) => n.classList.contains(name));
+export const byText = (el, tag, text) => findAll(el, (n) => n.tagName === tag && n.textContent === text)[0];
+export const byLabel = (el, label) => findAll(el, (n) => n.getAttribute("aria-label") === label)[0];
+export const toastTexts = () => document.getElementById("toasts").children.map((c) => c.textContent);
+// a plain uPlot: what the plots were made with, their scales; nothing drawn
+export const made = [];
+globalThis.uPlot = class {
+  constructor(opts, data) { this.opts = opts; this.data = data; this.over = document.createElement("div"); this.scales = { x: {} }; made.push(this); }
+  setData(d) { this.data = d; }
+  setScale(k, r) { this.scales[k] = { ...r }; }
+  setSelect() {} setSize() {} redraw() {} destroy() { this.destroyed = true; }
+};
+globalThis.uPlot.join = (pairs) => [pairs[0][0], ...pairs.map((p) => p[1])];
+"""
+
+# the wave panel's tests: the run going, its one card (board 1), the channels shown
+PANEL = r"""
+import { CARD, cardsOf, clock, done, liveView, reply, seen, sleep, byClass, byLabel, byText, findAll, made, toastTexts } from "./browser.js";
+const { wavePanel } = await import("./js/wavepanel.js");
+const RUN = { active: true, run_dir: "/runs/20261231_001000", has_data_file: true, cards: [CARD] };
+const DATA = { mode: "raw", x0: 0, y: [8200, 8201] };
+const record = (ch, more = {}) => ({ ch, present: true, data: DATA, mean: 8200, std: 1, nsamps: 2, ...more });
+"""
+
+
+class PageCase(unittest.TestCase):
+    """Runs a script with the page's modules in node: a copy of static/js, some of them replaced by stubs."""
+
+    def run_page(self, script, browser=None, stubs=None):
+        if not NODE:
+            self.skipTest("needs node (Node.js) to run the page's scripts")
+        work = os.path.abspath(os.path.join(TMP, "page_js_group3", self.id().rsplit(".", 1)[-1]))
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.copytree(STATIC / "js", os.path.join(work, "js"))
+        files = {"package.json": '{"type": "module"}\n', "browser.js": (browser or test_d7q8.FAKE_BROWSER) + MORE,
+                 "main.js": script,
+                 **{os.path.join("js", name): text for name, text in (test_d7q8.STUBS if stubs is None else stubs).items()}}
+        for name, text in files.items():
+            with open(os.path.join(work, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        p = subprocess.run([NODE, "main.js"], cwd=work, capture_output=True, text=True, timeout=60)
+        found = [line[7:] for line in p.stdout.splitlines() if line.startswith("RESULT ")]
+        self.assertTrue(found, f"no result (exit code {p.returncode}):\n{p.stdout[-2000:]}\n{p.stderr[-2000:]}")
+        return json.loads(found[-1])
+
+
+def config_payload(note="the note of before", version=5):
+    """The configuration as the server sends it to the page (Station.config_payload, on a stand-in for the station)."""
+    return Station.config_payload(types.SimpleNamespace(
+        cfg=default_config(), cfg_version=version, cfg_path="/lab/conf/testdaq.conf", cfg_dirty=False, cfg_notes=[],
+        run_note=note, raw_moved=None, cfg_load_error=None, settings=types.SimpleNamespace(use_simulator=True),
+        cfg_base=lambda: "/lab/conf"))
+
+
+def settings_payload():
+    """The server's settings as it sends them to the page (Station.settings_payload, the defaults)."""
+    return Station.settings_payload(types.SimpleNamespace(settings=ServerSettings()))
+
+
+OPERATOR_APP = r"""
+const OPERATOR = { me: { user: "oper1", role: "operator", can: { view: true, control: true, admin: false } },
+                   can: (what) => what !== "admin" };
+"""
+
+
+class SplitterTests(PageCase):
+    def test_e15_drag_ends_when_the_browser_takes_the_touch(self):
+        """E15: a divider's drag ended only at pointerup. A touch drag that the browser takes over for a scroll ends
+        with pointercancel instead, and the divider then stayed stuck to the pointer (it went on following every move,
+        and its place was not kept). Now pointercancel and a lost capture end it too, and the handle takes the touch
+        itself (touch-action: none), so a touch drag moves the divider."""
+        out = self.run_page(r"""
+            import { done } from "./browser.js";
+            const { splitter } = await import("./js/ui.js");
+            const box = splitter(document.createElement("div"), document.createElement("div"),
+                                 { key: "test", vertical: true, initial: 0.5, min: 10 });
+            box.clientHeight = 414;                                  // 400 px to share (the handle takes 14)
+            const [paneA, handle] = box.children;
+            handle.fire("pointerdown", { pointerId: 1, clientX: 0, clientY: 100 });
+            handle.fire("pointermove", { pointerId: 1, clientX: 0, clientY: 140 });       // 40 px down: 0.6
+            const dragged = paneA.style.flex;
+            handle.fire("pointercancel", { pointerId: 1 });          // the browser took the touch over (a scroll)
+            handle.fire("pointermove", { pointerId: 1, clientX: 0, clientY: 300 });       // the drag is over
+            done({ dragged, after: paneA.style.flex, dragging: handle.classList.contains("dragging"),
+                   kept: localStorage.getItem("xiaolab.split.test") });
+        """)
+        self.assertEqual(out, {"dragged": "0.6 1 0px", "after": "0.6 1 0px", "dragging": False, "kept": "0.600",
+                               "errors": []})
+        with open(STATIC / "css" / "app.css", encoding="utf-8") as f:
+            rule = next(line for line in f if line.startswith(".split-handle {"))
+        self.assertIn("touch-action: none", rule)
+
+
+if __name__ == "__main__":
+    unittest.main()
