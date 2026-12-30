@@ -28,8 +28,8 @@
 # BUILD_INFO in FOLDER records the version and the git commit of this folder (read only: git writes
 # nothing here). The build uses only the packages in wheels/ (setup.sh downloads them from pypi.org),
 # so it needs no network, and it never writes into this folder. Building again makes the new build in
-# FOLDER.new, beside the earlier one, and swaps the two just before the restart; if anything fails, or the
-# new server does not start, the earlier build is put back (and started again).
+# FOLDER.new, beside the earlier one, and swaps the two while the service is stopped for the restart; if anything
+# fails, or the new server does not start, the earlier build is put back (and started again).
 #
 # Check a build, as your normal user:  ./run_tests.sh --build /opt/NAME
 # Remove it all:   sudo systemctl disable --now xiaolab-daq-web; sudo rm -rf /opt/NAME
@@ -183,9 +183,9 @@ if command -v git >/dev/null 2>&1 && [ -d "$src/.git" ]; then
 fi
 
 # ---- build in FOLDER.new: the build in FOLDER stays as it is, as the server runs from it (and starts the programs
-# of every run from it). Just before the restart the two swap places; the earlier build waits in FOLDER.previous until
-# the new server runs. If anything fails, or the new server does not start, the earlier build is put back ----
-created=0 moved_old=0 swapped=0 restarted=0 finished=0 unit_was=""
+# of every run from it). The two swap places while the service is stopped for the restart; the earlier build waits in
+# FOLDER.previous until the new server runs. If anything fails, or the new server does not start, it is put back ----
+created=0 moved_old=0 swapped=0 stopped=0 finished=0 unit_was=""
 # the server runs when its service stays active for 6 s: after a failed start systemd waits 5 s (RestartSec) before
 # it tries again, and the service is not active in between
 server_up() {
@@ -199,21 +199,21 @@ swap() {        # the new build into FOLDER, the earlier one to FOLDER.previous
 cleanup() {
     [ "$finished" = 1 ] && return
     set +e                                      # put back all that can be
+    local msg="the build failed; nothing was installed"
+    if [ "$stopped" = 1 ]; then "$systemctl" stop "$unit_name"; fi
     if [ "$swapped" = 1 ] && mv -T "$dest" "$new"; then swapped=0; fi
-    if [ "$swapped" = 0 ] && [ "$moved_old" = 1 ] && mv -T "$old" "$dest"; then moved_old=back; fi
+    if [ "$swapped" = 0 ] && [ "$moved_old" = 1 ] && mv -T "$old" "$dest"; then
+        moved_old=0 msg="the earlier build is back in $dest"
+    fi
     if [ "$swapped" = 0 ] && [ "$created" = 1 ]; then rm -rf "$new"; fi
     if [ -n "$unit_was" ]; then printf '%s\n' "$unit_was" > "$unit"; "$systemctl" daemon-reload; fi
     if [ "$swapped" = 1 ] || [ "$moved_old" = 1 ]; then
-        echo "build.sh: the earlier build could not be put back: see $dest and $old" >&2
-    elif [ "$moved_old" != back ]; then
-        echo "build.sh: the build failed; nothing was installed" >&2
-    elif [ "$restarted" = 0 ]; then
-        echo "build.sh: the build failed; the earlier build is back in $dest" >&2
-    elif "$systemctl" restart "$unit_name" && server_up; then
-        echo "build.sh: the earlier build is back in $dest, and its server runs again" >&2
-    else
-        echo "build.sh: the earlier build is back in $dest, but its server does not start either: see sudo journalctl -u $unit_name" >&2
+        msg="the earlier build could not be put back: see $dest and $old"
+    elif [ "$stopped" = 1 ] && is_build "$dest"; then          # the service was stopped: it starts again
+        if "$systemctl" start "$unit_name" && server_up; then msg="$msg, and the server runs again"
+        else msg="$msg, but the server does not start: see sudo journalctl -u $unit_name"; fi
     fi
+    echo "build.sh: $msg" >&2
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP PIPE               # Ctrl-C, kill, a dropped ssh session: clean up too
@@ -282,7 +282,7 @@ if [ -n "$before" ] && [ "$before" != "$dest/run_web.sh" ]; then
     echo "Note: $command started $before until now; from now on it starts this build"
 fi
 
-# 5. the service: written, then (as root, in the real place) enabled, and the swap with the restart right after it
+# 5. the service: written, then (as root, in the real place) enabled, stopped, the swap, and started again
 if [ "$service" = 1 ]; then
     if [ "$systemd" = 1 ] && [ -f "$unit" ]; then unit_was="$(cat "$unit")"; fi    # put back if the new one fails
     tmp_unit="$(mktemp "$unit_dir/.$unit_name.XXXXXX")"
@@ -316,9 +316,10 @@ UNIT
     if [ "$systemd" = 1 ]; then
         "$systemctl" daemon-reload
         "$systemctl" enable "$unit_name" >/dev/null 2>&1
+        stopped=1
+        "$systemctl" stop "$unit_name"         # no server runs while the folders swap (a run goes on: KillMode=process)
         swap
-        restarted=1
-        "$systemctl" restart "$unit_name"
+        "$systemctl" start "$unit_name"
         if server_up; then
             echo "The service $unit_name runs (as $service_user, port $port)."
         elif [ "$moved_old" = 1 ]; then
