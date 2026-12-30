@@ -372,6 +372,8 @@ class Station:
         not in the server's own folders, and not over the record of a run (a run folder's testdaq.conf, a NAME.conf
         next to its data file). Before, an operator could write over any file the service account may write, such as
         ~/.ssh/authorized_keys (A: Save)."""
+        if not os.path.isabs(os.path.expanduser(path)):      # it counted from the server's working folder (E16)
+            raise ConfigError("give the whole path of the file, from /")
         path = os.path.abspath(os.path.expanduser(path))
         real = os.path.realpath(path)
         name = os.path.basename(real)

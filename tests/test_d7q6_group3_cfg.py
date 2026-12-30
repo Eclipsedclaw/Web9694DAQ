@@ -7,6 +7,7 @@ import unittest
 
 from xiaolab_daq_gui.core.daqconfig import check_config, valid_ip_suffix
 from tests.test_core import lab_config
+from tests.test_d7q6_page import PageScriptCase
 from tests.test_web import CHANGE, WebTestCase
 
 
@@ -96,6 +97,34 @@ class SaveTests(WebTestCase):
         r = await self.client.post("/api/config/save", json={}, headers=CHANGE)      # writable again: saved
         self.assertEqual(r.status, 200, await r.text())
         self.assertNotEqual(self.file(), before)
+
+    async def test_e16_relative_path_refused(self):
+        """E16 (server part): a relative path counted from the server's working folder; Save now wants the whole
+        path, and writes nothing."""
+        await self.login("oper1")
+        name = "e16_relative_save_test.conf"
+        here = os.path.join(os.getcwd(), name)
+        self.addCleanup(lambda: os.path.exists(here) and os.remove(here))
+        for path in (name, "./" + name):
+            r = await self.client.post("/api/config/save", json={"path": path}, headers=CHANGE)
+            self.assertEqual(r.status, 400, await r.text())
+            self.assertIn("give the whole path of the file", (await r.json())["error"])
+            self.assertFalse(os.path.exists(here))
+        target = await (await self.client.get("/api/config/target", params={"path": name})).json()
+        self.assertFalse(target["ok"])
+
+
+class TypedPathTests(PageScriptCase):
+    def test_e16_typed_path_from_the_folder_shown(self):
+        """E16 (page part): a path typed in the file chooser counts from the folder shown ("sub/x.conf" went to the
+        server's working folder)."""
+        got = self.run_page("""import "./browser.js";
+import { typedPath } from "./js/ui.js";
+console.log("RESULT " + JSON.stringify([typedPath("/data/conf", "sub/x.conf"), typedPath("/data/conf/", "x.conf"),
+  typedPath("/", "x.conf"), typedPath("/data/conf", "/etc/y.conf"), typedPath("/data/conf", "~/z.conf"),
+  typedPath("/data/conf", "")]));
+""")
+        self.assertEqual(got, ["/data/conf/sub/x.conf", "/data/conf/x.conf", "/x.conf", "/etc/y.conf", "~/z.conf", ""])
 
 
 if __name__ == "__main__":
