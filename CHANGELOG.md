@@ -8,6 +8,11 @@ the new version.
 
 ## Unreleased
 
+## v1.0.94 (2026-12-31)
+
+- Odd inputs refused clearly (B19, D10, D11): a board's IP part takes only the plain digits 0-9 (no Arabic-Indic or full-width digits)
+- A request with Infinity, NaN or an unknown character set gets a clear error (400) instead of a server error (D10, D11)
+
 ## v1.0.93 (2026-12-31)
 
 - Settings page and raw-folder hint (B17, B18): after Save, the Settings page shows the settings as the server keeps them, including what others saved meanwhile
