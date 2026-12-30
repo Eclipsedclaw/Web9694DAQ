@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.84 (2026-12-31)
+
+- Version steps commit only tracked files (F9): ./version.sh now commits the files git already tracks plus the CHANGELOG and the version number; a new file in the folder (a local configuration, data, a key) is listed and left out, so it cannot reach GitHub with the next version; .gitignore also keeps out .dat, .root, logs, top-level .conf files, .env and keys
+
 ## v1.0.83 (2026-12-31)
 
 - Documents brought up to date (F10-F13): after a run the .root files are made only when Convert to ROOT is on (off since v1.0.34; Tools can still make them), and INSTALL gives the measured data size, about 190 GB of .dat per hour (runs 571-574 on 2026-12-30), with a hint to look at a recent run's dat/ folder

@@ -52,7 +52,7 @@ How much data a run writes depends mostly on the thresholds and the noise: the 3
 
 ## Versions
 
-The version is vMAJOR.MINOR.PATCH (on the page, top left; in `xiaolab-daq-web --version`, `BUILD_INFO` and every `run.json`). Every change adds 1 to PATCH. MINOR (a bigger step) and MAJOR (major changes, releases) change only when you choose so. Each version is one commit with the tag `vX.Y.Z` in the local git repository of this folder (it has no remote; nothing is pushed), and [CHANGELOG.md](CHANGELOG.md) says what changed.
+The version is vMAJOR.MINOR.PATCH (on the page, top left; in `xiaolab-daq-web --version`, `BUILD_INFO` and every `run.json`). Every change adds 1 to PATCH. MINOR (a bigger step) and MAJOR (major changes, releases) change only when you choose so. Each version is one commit with the tag `vX.Y.Z` in the git repository of this folder (version.sh never pushes; the repository's remote, `origin`, is on GitHub, so look at what a commit holds before you push it), and [CHANGELOG.md](CHANGELOG.md) says what changed.
 
 ```bash
 ./version.sh                                   # the version, its commit, and what changed since
@@ -63,7 +63,7 @@ git log --oneline --decorate                   # every version
 git diff v1.0.0 v1.0.1 --stat                  # the files one version changed
 ```
 
-A step takes the notes under "Unreleased" in CHANGELOG.md (and each `-m NOTE`), puts them under the new version, writes the number into `src/xiaolab_daq_gui/__init__.py`, and commits every change in this folder. To build an older version: `git checkout vX.Y.Z && { ./setup.sh && sudo ./build.sh ...; git checkout -; }` (only between two sequences: the build.sh of an older version may not check). Its last step, `git checkout -`, brings this folder back to where you were, also when the build fails or is refused, so that the next routine `sudo ./build.sh` builds what you had before, not the older version (nor `main`, which may hold an older version). The desktop versions, v0.0.5 and earlier, have their own README and build.
+A step takes the notes under "Unreleased" in CHANGELOG.md (and each `-m NOTE`), puts them under the new version, writes the number into `src/xiaolab_daq_gui/__init__.py`, and commits the changes of the files git already tracks (and whatever is staged, such as a merge in progress). New files are never committed by a step: `./version.sh` and each step list them, and `git add FILE` puts one into the next step, so that a local configuration, data or a key cannot reach the repository unseen (`.gitignore` also keeps data, logs, top-level `.conf` files and editor files out). To build an older version: `git checkout vX.Y.Z && { ./setup.sh && sudo ./build.sh ...; git checkout -; }` (only between two sequences: the build.sh of an older version may not check). Its last step, `git checkout -`, brings this folder back to where you were, also when the build fails or is refused, so that the next routine `sudo ./build.sh` builds what you had before, not the older version (nor `main`, which may hold an older version). The desktop versions, v0.0.5 and earlier, have their own README and build.
 
 ## Safety
 

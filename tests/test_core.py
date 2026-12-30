@@ -505,10 +505,36 @@ class VersionTests(unittest.TestCase):
         self.assertIn("Co-Authored-By: Test <t@example.com>", run("git", "log", "-1", "--format=%B"))
         self.assertEqual(run("git", "tag", "--sort=v:refname").split(),
                          ["v0.0.0", "v0.0.1", "v0.1.0", "v0.1.1", "v1.0.0"])
+        # a new file is listed but never committed (F9: it could be a local configuration or a key), while a merge
+        # in progress (git merge --no-ff --no-commit, as the releases are made) is committed with its new files
+        with open(os.path.join(repo, "local.conf"), "w") as f:
+            f.write("secret\n")
+        run("git", "checkout", "-q", "-b", "side")
+        with open(os.path.join(repo, "added.txt"), "w") as f:
+            f.write("from side\n")
+        run("git", "add", "added.txt")
+        run("git", "commit", "-q", "-m", "side work")
+        run("git", "checkout", "-q", "main")
+        run("git", "merge", "-q", "--no-ff", "--no-commit", "side")
+        self.assertIn("local.conf", run("./version.sh").split("new      files")[1])
+        p = subprocess.run(["./version.sh", "patch", "-m", "Merge side"], cwd=repo, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("local.conf", p.stderr)
+        self.assertEqual(version(), "1.0.1")
+        self.assertEqual(len(run("git", "log", "-1", "--format=%P").split()), 2)       # a merge commit
+        files = run("git", "ls-tree", "-r", "--name-only", "HEAD").split()
+        self.assertIn("added.txt", files)
+        self.assertNotIn("local.conf", files)
+        self.assertEqual(run("git", "status", "--porcelain"), "?? local.conf\n")        # left as it was
+        os.remove(os.path.join(repo, "local.conf"))
+        with open(init) as f:
+            self.assertIn('"1.0.1"', f.read())
+        with open(log) as f:
+            self.assertIn("## v1.0.1 (", f.read())
         with open(init) as f:                           # the number changed by hand, as for a release
             text = f.read()
         with open(init, "w") as f:
-            f.write(text.replace('"1.0.0"', '"3.0.0"'))
+            f.write(text.replace('"1.0.1"', '"3.0.0"'))
         self.assertIn("none has the tag v3.0.0 yet", run("./version.sh"))
         run("./version.sh", "commit", "-m", "Set by hand")
         self.assertEqual((version(), run("git", "describe", "--tags")), ("3.0.0", "v3.0.0\n"))

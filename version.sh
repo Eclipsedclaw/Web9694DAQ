@@ -11,9 +11,11 @@
 #
 # A step takes the notes written under "## Unreleased" in CHANGELOG.md, plus each -m NOTE as a line
 # "- NOTE", and puts them under a new heading "## vX.Y.Z (date)". It writes the new number into
-# __init__.py, commits every change in this folder as "vX.Y.Z: <first note>", and tags that commit vX.Y.Z.
-# MINOR sets PATCH back to 0; MAJOR sets MINOR and PATCH back to 0. Nothing leaves this computer: the
-# repository has no remote. Options after -- go to git commit (for example --trailer "...").
+# __init__.py, commits as "vX.Y.Z: <first note>" the changes of the files git already tracks (and whatever is
+# staged, such as a merge in progress), and tags that commit vX.Y.Z. New files are not committed: they are listed,
+# and go into the next step once added with git add. MINOR sets PATCH back to 0; MAJOR sets MINOR and PATCH back
+# to 0. version.sh never pushes; the repository has a remote (origin, on GitHub): look at what a commit holds
+# before you push it. Options after -- go to git commit (for example --trailer "...").
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 init=src/xiaolab_daq_gui/__init__.py
@@ -33,12 +35,17 @@ if [ $# -eq 0 ]; then
     else
         echo "commit   none has the tag v$current yet (./version.sh commit makes it one, as it is)"
     fi
-    changes="$(git status --porcelain)"
+    changes="$(git status --porcelain --untracked-files=no)"
     if [ -n "$changes" ]; then
         echo "changed  since the last commit (a step would commit them):"
         echo "$changes" | sed 's/^/         /'
     else
         echo "changed  nothing since the last commit"
+    fi
+    untracked="$(git ls-files --others --exclude-standard)"
+    if [ -n "$untracked" ]; then
+        echo "new      files git does not track (a step leaves them out; git add FILE puts one into the next step):"
+        echo "$untracked" | sed 's/^/         /'
     fi
     exit 0
 fi
@@ -92,7 +99,15 @@ PY
 )"
 sed -i "s/^__version__ = \"$current\"\$/__version__ = \"$new\"/" "$init"
 body="$(awk -v head="## v$new " 'index($0, head) == 1 {on = 1; next} on && /^## / {exit} on' "$log")"
-git add -A
+# only the files git tracks (and what is staged already, e.g. a merge in progress): a new file in this folder
+# (a local configuration, data, a key) must never reach the repository unseen (finding F9 of 2026-12-30)
+git add -u
+git add -- "$log" "$init"
+untracked="$(git ls-files --others --exclude-standard)"
+if [ -n "$untracked" ]; then
+    echo "version.sh: not committed, new files git does not track (git add FILE puts one into the next step):" >&2
+    echo "$untracked" | sed 's/^/    /' >&2
+fi
 git commit -q -m "v$new: $subject" -m "$body" "${commit_options[@]}"
 git tag -a "v$new" -m "v$new: $subject"
 echo "v$current -> v$new: commit $(git rev-parse --short HEAD), tag v$new"
