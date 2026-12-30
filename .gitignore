@@ -1,10 +1,37 @@
-# made by setup.sh
-/SJTU_XIAOLAB/
+# What must never reach the public repository: version.sh commits only files git already tracks (and those
+# staged with git add), but a plain "git add ." would take everything else. Check `git status` before a commit.
+
+# made by setup.sh (no trailing "/": SJTU_XIAOLAB may also be a link to an environment elsewhere)
+/SJTU_XIAOLAB
 /wheels/
 
 # made by the tests
 /.test_tmp/
 
-# Python bytecode caches
+# Python bytecode caches and packaging output (pip install ., python -m build)
 __pycache__/
 *.py[cod]
+/build/
+/dist/
+*.egg-info/
+/.venv/
+/venv/
+
+# data and logs: runs, ROOT files and logs belong in the raw data folder and the save folder, never here
+*.dat
+*.root
+*.root.part
+*.log
+# configuration files with the lab's settings and notes; the test files in tests/data are tracked on purpose
+/*.conf
+
+# local settings, keys and editors
+.env
+*.pem
+*.key
+/.claude/
+/.vscode/
+/.idea/
+*.swp
+*~
+.DS_Store
