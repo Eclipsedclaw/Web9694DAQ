@@ -39,7 +39,8 @@ def state_dir() -> Path:
 class ServerSettings:
     config_file: str = str(DAQ_BUILD / "testdaq.conf")     # loaded when the server starts
     conf_dir: str = ""              # the folder of the configuration files: Open… of the Configuration page starts
-                                    # there (v1.0.37); empty: in the folder of the configuration loaded
+                                    # there; empty, missing or unreadable: at / (v1.0.38; v1.0.37 started in
+                                    # the folder of the configuration loaded)
     testdaq: str = str(DAQ_BUILD / "testDAQ")
     use_simulator: bool = False
     simulator_options: str = "--short 0.05 --missing 0.01"

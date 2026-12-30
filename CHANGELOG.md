@@ -8,6 +8,11 @@ the new version.
 
 ## Unreleased
 
+## v1.0.83 (2026-12-31)
+
+- Documents brought up to date (F10-F13): after a run the .root files are made only when Convert to ROOT is on (off since v1.0.34; Tools can still make them), and INSTALL gives the measured data size, about 190 GB of .dat per hour (runs 571-574 on 2026-12-30), with a hint to look at a recent run's dat/ folder
+- web/README lists the Record limit among each board's controls, tests/README gives the number of tests and how to read it, and the comment of the conf_dir setting says what Open… does since v1.0.38
+
 ## v1.0.82 (2026-12-31)
 
 - build.sh's last step cannot be cut off (review): a Ctrl-C, a kill or a dropped ssh session while build.sh deletes the earlier build at its very end no longer leaves a half-deleted FOLDER.previous that the next build.sh would refuse

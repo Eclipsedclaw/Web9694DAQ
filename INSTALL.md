@@ -48,7 +48,7 @@ All files of the server belong to the account it runs as (the service account, e
 | Accounts, sign-ins, the activity log, the run being followed, the ROOT queue, the run sequence | `~/.local/state/xiaolab_daq_gui/` (only that account can read it) |
 | Run records and users' outputs | the save folder (a setting; default `~/XIAOLAB_DAQ_runs`) |
 
-The data need about 19 GB per hour with the current configuration, twice that with the ROOT files, and once more with `NAME_events.root` (**Build events**).
+How much data a run writes depends mostly on the thresholds and the noise: the 30-minute runs of the 8 cards on 2026-12-30 wrote about 96 GB of `.dat` files each (about 190 GB per hour); look at the size of a recent run's `dat/` folder. A full ROOT conversion (**Convert to ROOT after the run**, off by default) adds about 85 % of that (31 GB for a run of 37 GB, see the CHANGELOG of v1.0.34), and `NAME_events.root` (**Build events**) adds a file of its own.
 
 ## Versions
 

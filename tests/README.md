@@ -3,7 +3,7 @@
 Back to the [README](../README.md).
 
 ```bash
-./run_tests.sh                                 # this source folder (47 tests, about two minutes)
+./run_tests.sh                                 # this source folder (all tests: 164 in v1.0.71; the last line gives the number and the time)
 ./run_tests.sh -k NAME                         # only the tests whose name contains NAME
 ./run_tests.sh --build /opt/XIAOLAB_DAQ_WEB    # a build made by build.sh (its code and its environment)
 ```
@@ -12,6 +12,9 @@ They need no browser and no hardware: the server runs with the simulator (`src/x
 
 - `test_core.py`: the configuration (reading, writing, the checks; the record limit `pulse_lim` with a lab run's file in `data/`, also against the file v1.0.40 saved from it), real runs read back, ROOT files, the `.dat` stream also while it grows, testDAQ's output, the simulator (also its run length), the system helpers, the version.
 - `test_web.py`: the server without a browser: accounts and roles and the safety checks, whole runs with ROOT conversion, Stop and Kill, a server restart during a run, run sequences (the plan, a threshold scan, a failed run, Stop after this run, a restart), the tools, the command line, the note, configuration edits (versions and conflicts, whole numbers only), the record limit through the page's API and into a run and a sequence run, the cache of open data files, the plots' channels, the combined view, the full samples, every card per trigger (the grouping, the ROOT file read back, after a run, on request, as text), the timestamps, the file chooser, the page's files, and that every text of the page has its Chinese translation.
+- `test_fixes_core.py`, `test_fixes_web.py`: one test for each defect of the debug check of 2026-11-13, each failing on the code before its fix.
+- `test_d7q6_*.py` (`build`, `config`, `page`, `runs`, `seq`): one test or more for each item fixed after the full check of v1.0.41 (2026-12-30, card D7Q6), each failing on v1.0.41. `test_d7q6_build.py` runs build.sh as a normal user in a test folder, with a stand-in for systemd; `test_d7q6_page.py` runs the page's scripts in Node.js and is skipped without `node`.
+- `test_livetail.py`: the live plot of the newest triggers, read from the end of the data file testDAQ writes, and their age.
 
 ## What is verified and what is not
 
