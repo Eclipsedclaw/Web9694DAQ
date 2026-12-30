@@ -635,6 +635,7 @@
  "resumed after a server restart at {time}": "服务器于 {time} 重新启动后已自动继续",
  "run ended: failed": "运行结束：失败",
  "run ended: finished": "运行结束：完成",
+ "run overdue": "运行超时",
  "run sequence": "运行序列",
  "run time": "运行时长",
  "run time (s)": "运行时间 (s)",
