@@ -38,7 +38,7 @@ from xiaolab_daq_gui.web import converter as converter_module
 from xiaolab_daq_gui.web.files import DataFiles, RunRecords, envelope, measure, reference_lines
 from xiaolab_daq_gui.web.settings import PROJECT, ServerSettings, load_settings, save_settings
 from xiaolab_daq_gui.web.station import Station, default_config
-from tests.test_core import lab_conf_with_pulse_lim, pulse_lim_lines
+from tests.test_core import lab_conf_with_pulse_lim, lab_config, pulse_lim_lines
 
 TMP = os.environ.get("XIAOLAB_DAQ_TEST_TMP", os.path.join(os.path.dirname(__file__), "..", ".test_tmp"))
 # real data and programs, when present: in XIAOLAB_DAQ_WORKSPACE, else in the folder above this one
@@ -302,7 +302,7 @@ class WebTestCase(unittest.IsolatedAsyncioTestCase):
         self._env = {k: os.environ.get(k) for k in ("XDG_CONFIG_HOME", "XDG_STATE_HOME")}
         os.environ["XDG_CONFIG_HOME"] = os.path.join(self.root, "config")
         os.environ["XDG_STATE_HOME"] = os.path.join(self.root, "state")
-        cfg = load_config(USER_CONF)[0] if os.path.exists(USER_CONF) else default_config()
+        cfg = lab_config()                 # the same 8 cards on every computer, not this computer's testdaq.conf (F5)
         cfg.global_config.rawdataFileDir = os.path.join(self.root, "raw")
         cfg.global_config.daqruntime = 4
         self.conf = os.path.join(self.root, "test.conf")
@@ -494,6 +494,7 @@ class ConfFolderTests(WebTestCase):
 class RunTests(WebTestCase):
     convert_to_root = True
 
+    @unittest.skipUnless(os.access(RAW2ROOT, os.X_OK), "needs raw2root_new: the run's ROOT conversion is part of the test")
     async def test_whole_run(self):
         """An operator starts a run; a viewer's page follows it live; run.json, ROOT, files afterwards."""
         await self.login("oper1")

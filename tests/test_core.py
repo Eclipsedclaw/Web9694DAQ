@@ -43,6 +43,20 @@ LAB_CONF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "lab
 LAB_SAVED_V1040 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "lab_run00470_saved_by_v1040.conf")
 
 
+def lab_config():
+    """The 8-card configuration the tests use, the same on every computer (F5): the cards of LAB_CONF with the
+    settings of the lab's testdaq.conf that run00001 was taken with (records of 32042 samples, trigger mode 3, every
+    channel read out, negative pulses, threshold 100). Until v1.0.88 the tests read the lab's testdaq.conf itself,
+    so on another computer (or with another file there) they failed or tested something else."""
+    cfg = load_config(LAB_CONF)[0]
+    g = cfg.global_config
+    g.rawdataFileDir, g.pulse_pre, g.pulse_post, g.trigmode, g.trig_post, g.daqruntime = \
+        "/data/DAQ_yy_data/raw", 1020, 15000, 3, 100, 4
+    for b in cfg.boards:
+        b.channelenable, b.pulsePolarity, b.thresholds = 255, 0, [100] * 8
+    return cfg
+
+
 def pulse_lim_lines(text: str) -> tuple[dict, int]:
     """The pulse_lim lines of a configuration's text: {brdID: the lines in its board group}, and how many lie outside
     every board group."""
@@ -66,19 +80,25 @@ class ConfigTests(unittest.TestCase):
         root = parse_libconfig('a = 0xFF; # comment\nb : "x" "y"; c = (1, 2.5, true); d = { e = -3; };')
         self.assertEqual(root, {"a": 255, "b": "xy", "c": [1, 2.5, True], "d": {"e": -3}})
 
-    @unittest.skipUnless(os.path.exists(USER_CONF), "testdaq.conf not here")
-    def test_user_config_round_trip(self):
-        cfg, notes = load_config(USER_CONF)
-        self.assertEqual(notes, [])
+    def test_lab_config_round_trip(self):
+        cfg = lab_config()
         self.assertEqual(len(cfg.boards), 8)
         self.assertEqual(cfg.boards[0].IP, "63.19")
         self.assertEqual(cfg.window_samples, 32042)       # the length seen in run00001
+        again, notes = config_from_text(config_to_text(cfg))
+        self.assertEqual((again, notes), (cfg, []))
+
+    @unittest.skipUnless(os.path.exists(USER_CONF), "testdaq.conf not here")
+    def test_user_config_round_trip(self):
+        """The testdaq.conf of this computer, whatever its settings, reads without notes and is written back the same."""
+        cfg, notes = load_config(USER_CONF)
+        self.assertEqual(notes, [])
         again, _ = config_from_text(config_to_text(cfg))
         self.assertEqual(again, cfg)
 
     def test_note(self):
         """The note rides along as # comments: the configuration reads the same, and the note comes back."""
-        cfg, _ = load_config(USER_CONF)
+        cfg = lab_config()
         note = clean_note("Cs-137 源 at 10 cm  \r\nHV 1450 V\n\n  indented\tline\x07")
         self.assertEqual(note, "Cs-137 源 at 10 cm\nHV 1450 V\n\n  indented\tline")
         text = config_to_text(cfg, note=note, header=["run folder /x", "started by someone"])
@@ -189,7 +209,6 @@ class RecordLimitTests(unittest.TestCase):
         self.assertIn("board 8.pulse_lim", {p.where for p in check_config(cfg, check_paths=False) if p.level == "error"})
 
 
-@unittest.skipUnless(os.path.exists(RUN00001) and os.path.exists(USER_CONF), "run00001 not here")
 class RunFolderTests(unittest.TestCase):
     """A folder per run: <raw data folder>/runNNNNN/dat (.dat, .conf) and runNNNNN/root (.root)."""
 
@@ -268,7 +287,7 @@ class RealRunTests(unittest.TestCase):
     """run00001 (2026-10-28): the numbers analyze_baseline.py found."""
 
     def test_counts(self):
-        cfg, _ = load_config(USER_CONF)
+        cfg = lab_config()
         stats = LiveStats(cfg)
         for r in index_file(RUN00001):
             stats.add(r)
@@ -305,8 +324,8 @@ class RealRunTests(unittest.TestCase):
         self.assertEqual([(r.chid, r.ttt, r.nsamps) for r in got], [(r.chid, r.ttt, r.nsamps) for r in whole])
 
 
-@unittest.skipUnless(os.path.exists(RUN00001) and os.path.exists(USER_CONF) and os.access(RAW2ROOT, os.X_OK),
-                     "needs run00001, testdaq.conf and raw2root_new")
+@unittest.skipUnless(os.path.exists(RUN00001) and os.access(RAW2ROOT, os.X_OK),
+                     "needs run00001 and raw2root_new")
 class RootTests(unittest.TestCase):
     """raw2root_new's ROOT file of run00001 holds the same waveforms as the .dat file, and reads the same."""
 
@@ -334,7 +353,7 @@ class RootTests(unittest.TestCase):
 
     def test_counts(self):
         """From the ROOT file, the live counters find the numbers of the .dat file (RealRunTests)."""
-        cfg, _ = load_config(USER_CONF)
+        cfg = lab_config()
         records, _, close = open_data_file(self.root)
         close()
         stats = LiveStats(cfg)
@@ -417,7 +436,7 @@ class SimulatorTests(unittest.TestCase):
     def test_run_length(self):
         """Like testDAQ since 2026-11-07, the simulator ends the run at daqruntime (it used to round 1 s up to
         2 s), and its last 't N s' line comes after its last read, with the final count of the data file."""
-        cfg = load_config(USER_CONF)[0]
+        cfg = lab_config()
         with tempfile.TemporaryDirectory(dir=TMP) as d:
             cfg.global_config.rawdataFileDir, cfg.global_config.daqruntime = d, 1
             conf = os.path.join(d, "t.conf")
