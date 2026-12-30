@@ -107,8 +107,8 @@ def coerce(name: str, value, default):
             raise ValueError("refresh_ms must be from 100 to 5000")
         if name == "finish_read_s" and not 0 <= number <= 600:
             raise ValueError("finish_read_s must be from 0 to 600")
-        if name == "event_window_ns" and not 2 <= number <= 1_000_000_000:
-            raise ValueError("event_window_ns must be from 2 to 1000000000")
+        if name == "event_window_ns" and not 2 <= number <= 1_000_000:     # what Build events and the text export
+            raise ValueError("event_window_ns must be from 2 to 1000000")   # take (D16: it took up to 1e9)
         return number
     if isinstance(default, list):
         if isinstance(value, str):

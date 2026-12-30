@@ -387,5 +387,17 @@ class FailedStartTests(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.join(root, "runs")), [])
 
 
+# ---- D16 ----
+class EventWindowSettingTests(unittest.TestCase):
+    """D16: the setting event_window_ns took up to 1e9 ns, but Build events and the text export refuse more than 1e6
+    ns (1 ms), and the Data file tool takes the setting as its window."""
+
+    def test_setting_within_what_builds_take(self):
+        from xiaolab_daq_gui.web.settings import coerce
+        self.assertEqual(coerce("event_window_ns", 1_000_000, 1000), 1_000_000)
+        with self.assertRaises(ValueError):
+            coerce("event_window_ns", 1_000_001, 1000)
+
+
 if __name__ == "__main__":
     unittest.main()

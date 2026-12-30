@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.113 (2026-12-31)
+
+- Event window at most 1,000,000 ns (D16): the event-window setting accepts at most 1,000,000 ns, the most that Build events and the text export accept; a larger value saved before falls back to 1000 ns at the next server start
+
 ## v1.0.112 (2026-12-31)
 
 - A failed start leaves no run folder (C16): a run that fails to start leaves no empty run folder and does not use up a run number
