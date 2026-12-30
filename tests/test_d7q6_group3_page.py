@@ -432,5 +432,54 @@ class ResyncTests(PageCase):
         self.assertEqual((out["reconnected"], out["other"], out["app"]), (["run"], ["run", "run"], True))
 
 
+# the Configuration page of an operator, with the server's configuration and settings
+CONFIG_PAGE = OPERATOR_APP + r"""
+import { done, reply, sleep, byLabel, findAll } from "./browser.js";
+const CONF = __CONF__, SETTINGS = __SETTINGS__;
+const app = { ...OPERATOR, state: { config: CONF, settings: SETTINGS, sequence: null, run: null } };
+const { configPage } = await import("./js/pages/config.js");
+"""
+
+
+def config_page(script):
+    return (CONFIG_PAGE.replace("__CONF__", json.dumps(config_payload()))
+            .replace("__SETTINGS__", json.dumps(settings_payload())) + script)
+
+
+class ConfigPageTests(PageCase):
+    def test_b12_note_typed_is_kept_while_it_goes(self):
+        """B12: while the note was on its way to the server, a message of another change of the configuration put the
+        server's note of before into the box (when the box did not have the focus), and when the server then refused
+        the note because of that change (409), the page sent the note of before again: what was typed was lost. Now
+        the box keeps what was typed while it goes, and the second try sends it."""
+        out = self.run_page(config_page(r"""
+            const other = { ...CONF, version: CONF.version + 1,                  // someone else's edit meanwhile
+                            config: { ...CONF.config, global: { ...CONF.config.global, daqruntime: 120 } } };
+            const notes = [];
+            let answerFirst = null;
+            globalThis.answer = (url, opts) => {
+              if (!url.startsWith("/api/note")) return reply(404, { error: "not here" });
+              notes.push(JSON.parse(opts.body).note);
+              if (notes.length === 1) return new Promise((ok) => { answerFirst = ok; });       // on its way
+              return reply(200, { ...other, version: other.version + 1, note: notes[notes.length - 1] });
+            };
+            const root = document.createElement("main");
+            const page = configPage(root, app);
+            const box = byLabel(root, "Note");
+            box.value = "Cs-137 at 10 cm, HV 1450 V";
+            box.fire("input");                                     // sent 600 ms after the last key
+            for (let i = 0; i < 100 && !answerFirst; i++) await sleep(20);
+            app.state.config = other;                              // the other edit's message, while the note goes
+            page.update("config", { type: "config", config: other });
+            const meanwhile = box.value;
+            answerFirst(reply(409, { error: "the configuration was changed by someone else meanwhile", conflict: true, current: other }));
+            for (let i = 0; i < 100 && notes.length < 2; i++) await sleep(20);
+            await sleep(50);
+            done({ meanwhile, notes, shown: box.value });
+        """))
+        typed = "Cs-137 at 10 cm, HV 1450 V"
+        self.assertEqual(out, {"meanwhile": typed, "notes": [typed, typed], "shown": typed, "errors": []})
+
+
 if __name__ == "__main__":
     unittest.main()
