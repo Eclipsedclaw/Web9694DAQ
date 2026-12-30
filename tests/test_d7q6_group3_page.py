@@ -244,5 +244,29 @@ class HistogramZoomTests(PageCase):
                                "fft": {"zoomed": None, "plots": 2, "label": "MHz"}, "errors": []})
 
 
+class HiddenTabTests(PageCase):
+    def test_e6_hidden_tab_asks_for_nothing(self):
+        """E6: a tab in the background (or a page forgotten in one) asked the server for the live plots every second,
+        which adds to the page server's reading. Now a hidden tab asks for nothing, and asks at once when it is shown
+        again."""
+        out = self.run_page(PANEL + r"""
+            document.hidden = true;                                 // the tab is in the background
+            localStorage.setItem("xiaolab.wave.sel.1", "[0]");
+            const app = { state: { run: RUN, config: { config: { boards: [CARD] } } } };
+            let seq = 3, asked = 0;
+            globalThis.answer = () => { asked += 1; return reply(200, { ...liveView([{ ch: 0 }]), seq: ++seq }); };
+            wavePanel(app);
+            await sleep(100);
+            const start = asked;
+            await sleep(2300);                                      // the panel's 1-s timer, twice
+            const hidden = asked - start;
+            document.hidden = false;
+            document.fire("visibilitychange");                      // the tab is shown again
+            await sleep(50);
+            done({ hidden, shown: asked - start - hidden });
+        """)
+        self.assertEqual(out, {"hidden": 0, "shown": 1, "errors": []})
+
+
 if __name__ == "__main__":
     unittest.main()
