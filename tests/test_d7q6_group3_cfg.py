@@ -153,5 +153,21 @@ console.log("RESULT " + JSON.stringify([typedPath("/data/conf", "sub/x.conf"), t
         self.assertEqual(got, ["/data/conf/sub/x.conf", "/data/conf/x.conf", "/x.conf", "/etc/y.conf", "~/z.conf", ""])
 
 
+class SequenceFolderTests(WebTestCase):
+    async def test_b8_relative_folder_fixed_at_the_start(self):
+        """B8: a relative raw data folder was counted at every run of a sequence from the file loaded at that moment
+        (another file opened during the sequence moved the later runs' data). It now counts from the file loaded
+        when the sequence starts: the runs' configurations, and the one kept for a restart, carry the whole path."""
+        st = self.station
+        st.cfg.global_config.rawdataFileDir = "rel_raw"
+        folder = os.path.dirname(os.path.abspath(st.cfg_path))
+        spec = st.sequence.clean({"kind": "repeat", "count": 2, "duration_s": 1})
+        base = st.sequence.base(spec)
+        self.assertEqual(base.global_config.rawdataFileDir, os.path.join(folder, "rel_raw"))
+        _, cfgs, _ = st.sequence.plan(spec, base, check=False)
+        self.assertEqual({c.global_config.rawdataFileDir for c in cfgs}, {os.path.join(folder, "rel_raw")})
+        self.assertEqual(st.cfg.global_config.rawdataFileDir, "rel_raw")          # the edited one is not changed
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -173,6 +173,8 @@ class SequenceManager:
         sequence's run time."""
         base = self.station.cfg.copy()
         base.global_config.daqruntime = spec["duration_s"]
+        g = base.global_config          # a relative raw data folder counts from the file loaded now, at the start: it
+        g.rawdataFileDir = raw_folder(g.rawdataFileDir, self.station.cfg_base())   # counted anew at every run (B8)
         return base
 
     def plan(self, spec: dict, base: DaqConfig | None = None,
