@@ -18,6 +18,7 @@ const PAGES = [
 ];
 export const PHASES = { starting: T("Starting"), configuring: T("Configuring the boards"),
                         waiting: T("Waiting for the first trigger"), running: T("Running"), stopping: T("Stopping"),
+                        ending: T("Reading the last data"),     // testDAQ has ended; the server reads its last data (C10)
                         finished: T("Finished"), failed: T("Failed") };
 
 // ---- the shared state ----

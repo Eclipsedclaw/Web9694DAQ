@@ -21,6 +21,7 @@ from xiaolab_daq_gui.web import runs as runs_module
 from xiaolab_daq_gui.web import sequence as sequence_module
 from xiaolab_daq_gui.web.settings import ServerSettings
 from xiaolab_daq_gui.web.station import default_config
+from tests.test_d7q6_page import PAGE_STUBS, PageScriptCase
 from tests.test_web import write_dat
 
 TMP = os.environ.get("XIAOLAB_DAQ_TEST_TMP", os.path.join(os.path.dirname(__file__), "..", ".test_tmp"))
@@ -294,6 +295,46 @@ class StoppedRunRecordTests(unittest.IsolatedAsyncioTestCase):
                                          "sec "])          # a run of its whole run time: its line as before
         await rm._finish(a, 0)
         self.assertEqual(run_json(a)["run_time_s"], 1800)
+
+
+# ---- C10 ----
+class LastDataReadTests(unittest.IsolatedAsyncioTestCase):
+    """C10: while the last data of an ended run were read (up to finish_read_s), the page still showed "Running" with
+    Stop, and Stop answered "testDAQ has ended already"."""
+
+    async def test_ending_run(self):
+        root = folder("c10")
+        st = station(root)
+        rm = runs_module.RunManager(st)
+        a = make_run(rm, root, "ending", ["t 20 s  bandwidth 1.0 MB/s  nEvtTot 10"])
+        seen = []
+
+        async def reading(run, rounds=1, until=None):   # while the last data are read
+            snap = rm.snapshot()
+            try:
+                rm.stop("oper2")
+                answer = "ok"
+            except runs_module.RunError as err:
+                answer = str(err)
+            seen.append((snap["active"], snap["phase"], answer))
+            return False
+        rm._poll_data = reading
+        await rm._finish(a, 0)
+        self.assertEqual(seen, [(True, "ending", "ok")])
+        self.assertIn("ending", [m["run"].get("phase") for m in st.messages if m.get("type") == "run"])
+        self.assertEqual((run_json(a)["phase"], run_json(a)["stopped_by"]), ("finished", None))
+
+
+class EndingPhaseTextTests(PageScriptCase):
+    def test_page_names_the_phase(self):
+        """C10, on the page: the run's new phase "ending" has its name (Run page, the bar at the top), not the bare
+        word."""
+        out = self.run_page("""
+            import { bootApp, done } from "./browser.js";
+            await bootApp();
+            done({ text: window.xiaolab.phaseText({ active: true, phase: "ending" }) });
+        """, PAGE_STUBS)
+        self.assertEqual(out["text"], "Reading the last data")
 
 
 if __name__ == "__main__":
