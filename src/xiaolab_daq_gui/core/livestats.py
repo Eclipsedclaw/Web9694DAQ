@@ -6,8 +6,9 @@ The same rules as analyze_baseline.py (SJTU_TOFmeter/DAQ_YY/scripts):
   are its triggers, and an enabled channel without a record for one of them is missing.
 A trigger is only counted as missing once `settle` newer triggers of its board have arrived,
 because testDAQ may still deliver the other channels of a recent trigger.
-Per board: its triggers (in self-trigger mode too: the distinct ttt values of its channels), the trigger
-rate over the whole run and over the newest 10 s of trigger times, and when its newest trigger was read.
+Per board: its triggers (in self-trigger mode too: the distinct ttt values of its channels, each looked for among
+the board's newest TRIGGER_MEMORY), the trigger rate over the whole run and over the newest 10 s of trigger times, and
+when its newest trigger was read.
 """
 
 from __future__ import annotations
@@ -23,6 +24,11 @@ from xiaolab_daq_gui.core.rawstream import Record
 TTT_SECONDS = 2e-9    # ttt ticks
 RATE_WINDOW_S = 10.0  # the recent trigger rate: over the newest 10 s of trigger times,
 RATE_WINDOW_MAX = 4000  # and at most this many triggers
+# Without missing counts (self-trigger mode) a record's ttt is looked for among the newest this many trigger times of its
+# board (A6: among the newest `settle` = 4, and records of two channels at the same tick that came further apart, e.g. a
+# board's block of one channel, then of another, counted one trigger twice). A block of a board is at most 1 MiB:
+# 3400 records of the lab's 142 samples; two blocks fit.
+TRIGGER_MEMORY = 8192
 
 
 @dataclass
@@ -121,6 +127,8 @@ class LiveStats:
                 self.channels[chid] = ChannelStats(chid)
         self.boards = {brd: BoardStats() for brd in self.expected}   # in the order of the configuration
         self._recent = {brd: deque() for brd in self.expected}     # [ttt, trigger number, set of chids]
+        self._known = {brd: ({}, deque()) for brd in self.expected}  # without missing counts: ttt -> trigger number,
+                                                                     # and the ttt in the order they came (A6)
         self.unknown_records = 0                                   # from boards not in the configuration
 
     def add(self, rec: Record) -> int | None:
@@ -153,6 +161,17 @@ class LiveStats:
         if brd not in self._recent:
             self.unknown_records += 1
             return None
+        if not self.count_missing:          # nothing to settle: a longer memory, looked up at once (A6)
+            known, order = self._known[brd]
+            number = known.get(rec.ttt)
+            if number is None:
+                board = self.boards[brd]
+                number = known[rec.ttt] = board.triggers
+                board.note(rec.ttt)
+                order.append(rec.ttt)
+                if len(order) > TRIGGER_MEMORY:
+                    del known[order.popleft()]
+            return number
         recent = self._recent[brd]
         for item in recent:
             if item[0] == rec.ttt:
