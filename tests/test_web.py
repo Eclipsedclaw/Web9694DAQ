@@ -1436,6 +1436,16 @@ class RecordLimitWebTests(WebTestCase):
             inside, outside = pulse_lim_lines(f.read())
         return {brd: len(found) for brd, found in inside.items() if found}, outside, inside
 
+    def test_analysis_note(self):
+        """Card D8Q4: under the record limit and in its tooltip the page says, in English and in Chinese, that the live
+        analysis skips runs whose record limit it does not know."""
+        note = "The live analysis skips runs whose record limit it does not know: ask data analysis before you change it."
+        with open(STATIC / "js" / "pages" / "config.js", encoding="utf-8") as f:
+            js = f.read()
+        with open(STATIC / "i18n" / "zh.json", encoding="utf-8") as f:
+            zh = json.load(f)
+        self.assertEqual((js.count(f't("{note}")'), zh.get(note)), (1, "实时分析会跳过它不知道其记录长度上限的运行：修改前请先询问数据分析。"))
+
     async def test_page_round_trip(self):
         """Open a file with pulse_lim in board 8; the page's GET, its unchanged PUT, Save: still there, once, in
         board 8. Values out of range, decimals, text, true: refused (400), nothing changed. Emptied: no line."""
