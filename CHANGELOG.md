@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.128 (2026-12-31)
+
+- Open errors never show the file's text: when Open... cannot read a file, the error gives the line and the kind of problem, never text from the file (3b, B13)
+
 ## v1.0.127 (2026-12-31)
 
 - Data folders that lead to / are refused: a data folder written "//", /proc/self/root or a link to / is refused on Save and left out if saved before (3b, D12)

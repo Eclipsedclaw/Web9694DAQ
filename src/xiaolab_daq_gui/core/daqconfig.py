@@ -127,6 +127,9 @@ OPTIONAL_GLOBALS = {"multiThread"}     # testDAQ takes its default without a war
 KNOWN_EXTRA_GLOBALS = {"runNumber"}    # written into a run's record by the server, ignored when it is read
 BOARD_KEYS = {"brdID", "IP", "channelenable", "pulsePolarity", "pulse_lim",
               *(f"ch{c}_threshold" for c in range(CHANNELS))}
+# the names a reading error may show: Open… reads any file the service account may read, so the errors name the line
+# and the kind of problem, never the file's text, but for these (B13)
+KNOWN_KEYS = {"global_config", "board_config", *vars(GlobalConfig()), *KNOWN_EXTRA_GLOBALS, *BOARD_KEYS}
 
 
 @dataclass
@@ -180,26 +183,36 @@ def _tokens(text: str) -> list[tuple[str, str, int]]:
         m = _TOKEN.match(text, pos)
         if not m:
             line = text.count("\n", 0, pos) + 1
-            raise ConfigError(f"line {line}: cannot read {text[pos:pos + 20]!r}")
+            raise ConfigError(f"line {line}: " + ("text in quotes that is not closed" if text[pos] == '"' else
+                                                  "a character a testdaq.conf does not use"))      # not which (B13)
         if m.lastgroup not in ("space", "comment"):
             out.append((m.lastgroup, m.group(), text.count("\n", 0, pos) + 1))
         pos = m.end()
     return out
 
 
+def _what(tok) -> str:
+    """A token as a reading error names it: a sign, a known setting name, else only its kind (B13)."""
+    kind, text, _ = tok
+    if kind == "punct" or kind == "name" and text in KNOWN_KEYS:
+        return repr(text)
+    return {"name": "a name", "string": "text in quotes", "number": "a number"}.get(kind, "the end of the file")
+
+
 class _Parser:
     def __init__(self, text: str):
         self.toks = _tokens(text)
         self.i = 0
+        self.last_line = text.count("\n") + 1      # the end of the file (its line was -1 in the errors)
 
     def _peek(self):
-        return self.toks[self.i] if self.i < len(self.toks) else ("end", "", -1)
+        return self.toks[self.i] if self.i < len(self.toks) else ("end", "", self.last_line)
 
     def _take(self, kind=None, text=None):
         tok = self._peek()
         if (kind and tok[0] != kind) or (text and tok[1] != text):
-            want = text or kind
-            raise ConfigError(f"line {tok[2]}: expected {want!r}, found {tok[1] or 'end of file'!r}")
+            want = repr(text) if text else "a setting name" if kind == "name" else kind
+            raise ConfigError(f"line {tok[2]}: expected {want}, found {_what(tok)}")
         self.i += 1
         return tok
 
@@ -211,8 +224,8 @@ class _Parser:
                 return out
             _, name, line = self._take("name")
             if name in out:             # libconfig (testDAQ's reader) refuses the whole file; this took the last (B16)
-                raise ConfigError(f"line {line}: {name} is set a second time in its group: testDAQ cannot read a file "
-                                  "with a setting twice")
+                raise ConfigError(f"line {line}: {name if name in KNOWN_KEYS else 'a setting'} is set a second time "
+                                  "in its group: testDAQ cannot read a file with a setting twice")
             if self._peek()[1] not in ("=", ":"):
                 self._take(text="=")
             self.i += 1
@@ -251,7 +264,7 @@ class _Parser:
         if kind == "name" and text.lower() in ("true", "false"):
             self.i += 1
             return text.lower() == "true"
-        raise ConfigError(f"line {line}: unexpected {text or 'end of file'!r}")
+        raise ConfigError(f"line {line}: expected a value, found {_what((kind, text, line))}")
 
 
 def parse_libconfig(text: str) -> dict:
@@ -264,12 +277,12 @@ def _typed(value, kind, where: str):
     10.7 or "12" are not read by lookupValue(int), nor a number by lookupValue(string)), else ConfigError (C12)."""
     if kind is int:
         if isinstance(value, bool) or not isinstance(value, int):
-            raise ConfigError(f"{where} = {value!r}: testDAQ reads a whole number here (no quotes, no decimal point)")
-        if not -2 ** 63 <= value < 2 ** 64:
-            raise ConfigError(f"{where} = {value}: too large")
+            raise ConfigError(f"{where}: testDAQ reads a whole number here (no quotes, no decimal point)")
+        if not -2 ** 63 <= value < 2 ** 64:     # the value is not shown: it is text of the file (B13)
+            raise ConfigError(f"{where}: the number is too large")
         return value
     if not isinstance(value, str):
-        raise ConfigError(f"{where} = {value!r}: testDAQ reads text in double quotes here")
+        raise ConfigError(f"{where}: testDAQ reads text in double quotes here")
     return value
 
 
@@ -280,7 +293,7 @@ def pulse_lim_value(value, where: str) -> int | None:
         return None
     value, s = _typed(value, int, where), PULSE_LIM_SPEC
     if not s.lo <= value <= s.hi:
-        raise ConfigError(f"{where} = {value} is outside [{s.lo}, {s.hi}] (the record limit in pairs of samples; "
+        raise ConfigError(f"{where} is outside [{s.lo}, {s.hi}] (the record limit in pairs of samples; "
                           f"leave it out for the board library's 32500)")
     return value
 
@@ -293,7 +306,8 @@ def config_from_text(text: str) -> tuple[DaqConfig, list[str]]:
     except ConfigError:
         raise
     except (TypeError, ValueError, OverflowError, RecursionError, AttributeError, KeyError, IndexError) as err:
-        raise ConfigError(f"not a configuration testDAQ reads: {err!r}"[:300]) from None
+        why = "nested too deeply" if isinstance(err, RecursionError) else type(err).__name__     # not its text (B13)
+        raise ConfigError(f"not a configuration testDAQ reads ({why})") from None
 
 
 def _config_from_text(text: str) -> tuple[DaqConfig, list[str]]:
