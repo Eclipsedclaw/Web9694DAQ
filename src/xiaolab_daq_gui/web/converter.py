@@ -142,7 +142,10 @@ def open_log(path: str):
     return os.fdopen(fd, "a", encoding="utf-8")
 
 
-NOT_THROUGH = "{path} is a link or not a plain file: the server never writes through one, so this job did not run"
+# a link, or a file that is not a plain one or not this account's (own_file; reader 3, finding 5: a plain info.txt of
+# another account was called "a link or not a plain file")
+NOT_THROUGH = ("{path} is a link, not a plain file, or a file of another account: the server never writes through "
+               "one, so this job did not run")
 
 
 class ConvertError(ValueError):

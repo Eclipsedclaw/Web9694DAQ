@@ -86,8 +86,19 @@ def foreign(request: web.Request) -> bool:
     (scripts, curl) and the page's own (same-origin, or none: an address typed or a bookmark) pass."""
     if request.headers.get("Sec-Fetch-Site", "").lower() in ("cross-site", "same-site"):
         return True
+    return other_origin(request)
+
+
+def other_origin(request: web.Request) -> bool:
+    """Whether the request has an Origin of another host. One that cannot be read counts as another (reader 3,
+    finding 5: urlsplit's ValueError, e.g. for "http://[::1", gave a bare 500 instead of 403)."""
     origin = request.headers.get("Origin")
-    return bool(origin) and urlsplit(origin).netloc != request.host
+    if not origin:
+        return False
+    try:
+        return urlsplit(origin).netloc != request.host
+    except ValueError:
+        return True
 
 
 @web.middleware
@@ -105,8 +116,7 @@ async def guard(request: web.Request, handler):
     request["user"], request["token"] = name, token if name else None
     request["role"] = role or ("viewer" if st.settings.guests else None)
     if request.method not in ("GET", "HEAD", "OPTIONS"):
-        origin = request.headers.get("Origin")
-        if request.headers.get("X-XIAOLAB") != "1" or (origin and urlsplit(origin).netloc != request.host):
+        if request.headers.get("X-XIAOLAB") != "1" or other_origin(request):
             return fail(403, "changes are accepted from the XIAOLAB DAQ page only")
     if request["role"] is None and request.path.startswith("/api/") and request.path not in OPEN_PATHS:
         return fail(401, "sign in first: this server lets no guests in")
@@ -457,8 +467,7 @@ def live_refusal(request: web.Request) -> dict | None:
 @api("viewer")
 async def events(request: web.Request):
     st: Station = request.app["station"]
-    origin = request.headers.get("Origin")
-    if origin and urlsplit(origin).netloc != request.host:
+    if other_origin(request):
         raise PermissionError("the live events are for the XIAOLAB DAQ page only")
     # the pages of viewers and guests have limits (D8: none), counted from here, so that connections still being made
     # count too; operators' and admins' pages are not counted (D8-1)

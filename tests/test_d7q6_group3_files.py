@@ -213,8 +213,8 @@ class WorkFolderTests(WebTestCase):
         await self.wait(self.idle, 30, "the job")
         for result, link in zip(list(conv.history)[-3:], links + [os.path.join(shared, "info.txt")]):
             self.assertEqual(result["status"], "failed", result)
-            self.assertEqual(result["message"], f"{link} is a link or not a plain file: the server never writes "
-                                                "through one, so this job did not run")
+            self.assertEqual(result["message"], f"{link} is a link, not a plain file, or a file of another account: "
+                                                "the server never writes through one, so this job did not run")
         with open(victim) as f:
             self.assertEqual(f.read(), "keep\n")
         self.assertTrue(os.path.islink(links[1]) and os.path.islink(os.path.join(shared, "info.txt")))

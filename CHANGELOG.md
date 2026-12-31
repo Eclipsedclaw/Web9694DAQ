@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.158 (2026-12-31)
+
+- Clear answers in two rare cases: the converter now also names a file of another account, and an Origin header that cannot be read gets 403 instead of a server error (the senior's finding 5)
+
 ## v1.0.157 (2026-12-31)
 
 - Damaged sign-in entries dropped: a sessions.json entry without a name is now dropped when the server reads the file, instead of giving server errors later (the senior's finding 4)
