@@ -290,10 +290,13 @@ class BuildScriptTests(unittest.TestCase):
         self.assertIn(f"{self.dest}/SJTU_XIAOLAB", activate)
         self.assertNotIn(".new", activate)
         self.assertEqual(self.opt(), ["XIAOLAB_DAQ_WEB"])
-        self.version("1.0.2")                                   # no restart: swapped at the end
-        self.build("--no-service", "--no-link")
-        self.assertEqual((self.pip_saw(), self.installed(), len(self.started())), ("v1.0.1", "v1.0.2", 2))
-        self.assertEqual(self.opt(), ["XIAOLAB_DAQ_WEB"])
+        self.version("1.0.2")                                   # no restart: swapped at the end (in a trial
+        self.build("--no-service", "--no-link", "TRIAL")       # folder: F8 refuses it in the service's folder)
+        self.version("1.0.3")
+        self.build("--no-service", "--no-link", "TRIAL")
+        trial = read(os.path.join(self.sys, "opt", "TRIAL", "BUILD_INFO")).splitlines()[1].split()[1]
+        self.assertEqual((trial, self.installed(), len(self.started())), ("v1.0.3", "v1.0.1", 2))
+        self.assertEqual(self.opt(), ["TRIAL", "XIAOLAB_DAQ_WEB"])
 
     def test_1_2_back_to_the_earlier_build(self):
         """1.2: when the new server does not start, the earlier build and its service file go back, and the earlier

@@ -11,10 +11,13 @@
 #                    needed the first time, then taken from the installed service
 #   --port N         where the server listens, on localhost only; default 8765 (or the installed one)
 #   --admin NAME     make the first admin account NAME (asks for its password) if there is no account yet
-#   --no-service     leave systemd alone: start the server yourself with FOLDER/run_web.sh
+#   --no-service     leave systemd alone: start the server yourself with FOLDER/run_web.sh. Not for the FOLDER
+#                    the installed service runs from (its code would change under the running server)
 #   --bin-dir DIR    where the command goes, as a link to FOLDER/run_web.sh; default /usr/local/bin
-#   --no-link        leave the command alone (e.g. to try a build in another FOLDER)
-#   --unit-dir DIR   write the service file into DIR and do not touch systemd (to check it)
+#   --no-link        leave the command alone. To try a build in another FOLDER: --no-service --no-link (a build
+#                    with the service into another FOLDER is refused: it would move the installed service)
+#   --unit-dir DIR   write the service file into DIR and do not touch systemd (to check it); as --no-service,
+#                    not for the FOLDER the installed service runs from
 #   --workspace DIR  the folder that holds ad9694daqtrigchain (testDAQ, raw2root_new) and SJTU_TOFmeter (the
 #                    analysis scripts), for the default program paths; the service gets it as
 #                    XIAOLAB_DAQ_WORKSPACE. Default: the installed service's, else the folder above this one
@@ -106,8 +109,23 @@ if [ "$make_link" = 1 ]; then
     [ -d "$bin_dir" ] && [ -w "$bin_dir" ] || fail "cannot write in $bin_dir: run it with sudo, or choose --bin-dir"
     if [ -e "$link" ] && [ ! -L "$link" ]; then fail "$link exists and is not a link; not replacing it"; fi
 fi
+installed="$test_root/etc/systemd/system/$unit_name"
+# (F8) the folder the installed service runs from: a build there must restart the server (else the running server
+# would run on with its code replaced: two versions at once), and a build with the service into another folder would
+# move the installed service to it (a trial build must not)
+running_from=""
+if [ -f "$installed" ]; then
+    running_from="$(sed -n 's|^ExecStart=\(.*\)/run_web.sh .*|\1|p' "$installed")"
+    [ -z "$running_from" ] || running_from="$(realpath -m "$running_from")"
+fi
+if [ -n "$running_from" ] && [ "$systemd" != 1 ] && [ "$running_from" = "$dest" ]; then
+    how=--no-service; [ "$service" = 0 ] || how=--unit-dir
+    fail "the installed service $unit_name runs from $dest: with $how its code would change under the running server. Build without $how (the server restarts with the new build), or choose another FOLDER for a trial build."
+fi
+if [ -n "$running_from" ] && [ "$systemd" = 1 ] && [ "$running_from" != "$dest" ]; then
+    fail "the installed service $unit_name runs from $running_from: a build with the service into $dest would move the service to it. To try a build in another FOLDER, add --no-service --no-link. To move the service for good, remove it first (sudo systemctl disable --now $unit_name; sudo rm /etc/systemd/system/$unit_name) and build again with --service-user."
+fi
 if [ "$service" = 1 ]; then
-    installed="$test_root/etc/systemd/system/$unit_name"
     if [ -f "$installed" ]; then                # the service keeps its account and port unless given anew
         service_user="${service_user:-$(sed -n 's/^User=//p' "$installed")}"
         port="${port:-$(sed -n 's/.* --port \([0-9]*\).*/\1/p' "$installed")}"

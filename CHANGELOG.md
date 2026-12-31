@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.139 (2026-12-31)
+
+- Trial builds leave the service alone: build.sh refuses a build with the service into another folder, and --no-service or --unit-dir on the service's own folder, so a trial build can no longer stop or replace the running page (F8)
+
 ## v1.0.138 (2026-12-31)
 
 - Stopped sequence keeps its last run's end (review): a sequence stopped "after this run" now shows how that run ended even if it ended while the web server was restarting (the senior's S9)
