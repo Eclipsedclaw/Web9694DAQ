@@ -1,10 +1,13 @@
 """Card D7Q6, group 3b (file access and writes) of the full check of v1.0.41 (report 261230_web9694daq_check: the
 reviewers' IDs D12, B13, B14, D2, B6, and the overflows O1, O2), each test failing on the code before its fix."""
 
+import json
 import os
+from pathlib import Path
 
 from xiaolab_daq_gui.core.daqconfig import ConfigError, check_config, config_from_text, save_config
 from xiaolab_daq_gui.web.files import DataFiles, FileAccessError
+from xiaolab_daq_gui.web.settings import load_settings
 from tests.test_core import lab_config
 from tests.test_web import CHANGE, WebTestCase
 
@@ -108,3 +111,22 @@ class ShellFolderTests(WebTestCase):
         async def ended():
             return self.station.runs.active is None
         await self.wait(ended, 30, "the end of the run")
+
+
+class OverflowTests(WebTestCase):
+    async def test_o1_settings_number_too_large_for_a_float(self):
+        """O1: a whole number too large for a float (9**400) raised OverflowError in the settings' check: a bare 500
+        on Save of the Settings page, and in web.json it escaped the fallback, so the server did not start."""
+        await self.login("admin1")
+        for key, said in (("refresh_ms", "refresh_ms must be from 100 to 5000"),
+                          ("event_window_ns", "event_window_ns must be from 2 to 1000000")):
+            r = await self.client.put("/api/settings", json={"changes": {key: 9 ** 400}}, headers=CHANGE)
+            self.assertEqual(r.status, 400, await r.text())
+            self.assertEqual((await r.json())["error"], said)
+        path = os.path.join(self.root, "web_huge.json")
+        with open(path, "w") as f:
+            json.dump({"refresh_ms": 9 ** 400, "finish_read_s": -9 ** 400, "event_window_ns": 9 ** 400,
+                       "guests": "maybe", "runs_dir": "/x/runs"}, f)
+        s = load_settings(Path(path))                    # what the server's start reads: the defaults, as for the
+        self.assertEqual((s.refresh_ms, s.finish_read_s, s.event_window_ns, s.guests, s.runs_dir),   # other bad values
+                         (500, 10, 1_000_000, True, "/x/runs"))
