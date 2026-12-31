@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import stat
 import tempfile
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -145,14 +146,24 @@ def load_settings(path: Path | None = None) -> ServerSettings:
 
 
 def save_settings(settings: ServerSettings, path: Path | None = None) -> None:
-    write_atomic(path or settings_path(), json.dumps(asdict(settings), indent=2) + "\n", private=False)
+    """web.json, which only the service account may read, in a folder only it may write (B6: it was group-readable, in a
+    folder made group-writable under UMask 0002, so a group member could set the programs the service runs)."""
+    path = Path(path or settings_path())
+    try:
+        path.parent.mkdir(mode=0o700, parents=True)
+    except FileExistsError:             # one that exists: no group or other write, if it is the service account's
+        info = path.parent.stat()       # (another account's folder is left as it is)
+        if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and info.st_mode & 0o022:
+            os.chmod(path.parent, stat.S_IMODE(info.st_mode) & ~0o022)
+    write_atomic(path, json.dumps(asdict(settings), indent=2) + "\n", private=True, keep_folder=True)
 
 
-def write_atomic(path: Path | str, text: str, private: bool = True) -> None:
-    """Write a whole file at once (a reader sees the old or the new one); private: only its owner may read."""
+def write_atomic(path: Path | str, text: str, private: bool = True, keep_folder: bool = False) -> None:
+    """Write a whole file at once (a reader sees the old or the new one); private: only its owner may read (and its
+    folder is made 0700, unless keep_folder: the caller has seen to the folder)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if private:
+    if private and not keep_folder:
         os.chmod(path.parent, 0o700)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".part")
     try:
