@@ -78,9 +78,9 @@ THRESHOLD_UNREACHABLE = (ADC_MAX + 1) // 2      # 8192
 # noise, with a flood of data and dead time. A number field left empty on the page used to be sent as 0 (1.3, B4).
 THRESHOLD_LOW = 10
 # A board's record limit (card D5Q7): the board library writes 32500 into each board; a testDAQ that knows pulse_lim
-# writes a board's own value from its group instead. Pairs of samples (2000 gave records of 3990 samples); from 1200
-# up, as the analysis takes records of 1000 samples or more as long ones.
-PULSE_LIM_SPEC = Spec(1200, 32500, "pairs of samples",
+# writes a board's own value from its group instead. Pairs of samples (2000 gave records of 3990 samples); from 600
+# (1190 samples; 1200 before card D8Q4) up, as the analysis takes records of 1000 samples or more as long ones.
+PULSE_LIM_SPEC = Spec(600, 32500, "pairs of samples",
                       "record limit: a record ends after this many pairs of samples; without it the board library's "
                       "32500")
 
