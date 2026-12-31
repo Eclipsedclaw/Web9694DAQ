@@ -191,7 +191,9 @@ async function reconnect() {
     // top bar showed the old name and no Sign in. It shows the new one now; the page is made for it at the next hello.
     madeFor = madeFor ?? `${app.me.user}|${app.me.role}`;
     app.me = me;
-    renderTop();
+    // before the first hello there is no state and no top bar yet (start() draws it): renderTop() threw there, and the
+    // page never connected again (the senior's check of v1.0.156)
+    if (app.state) renderTop();
   }
   liveRefused(me.live_refused, !me.user);
   connect();

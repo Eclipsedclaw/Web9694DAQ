@@ -428,3 +428,40 @@ class JobListPageTests(PageScriptCase):
         """, PAGE_STUBS)
         self.assertEqual(out["n"], 30)
         self.assertEqual((out["newest"], out["running"]), (101, [1]))
+
+
+# ---- the senior's check of v1.0.156 (reader 3, finding 3), 2026-12-31: her case A ----
+SIGNIN_HEAD = """
+import { ME, STATE, done, fastTimers, reply, seen, send, sleep, sockets } from "./browser.js";
+fastTimers(20);
+const OPER = { ...ME, user: "oper1", role: "operator", can: { view: true, control: true, admin: false } };
+let me = ME, why = null;
+globalThis.answer = (url) => url.startsWith("/api/me") ? reply(200, { ...me, live_refused: why })
+                                                       : reply(404, { error: "not here" });
+async function nth(n) { for (let i = 0; i < 100 && sockets.length < n; i++) await sleep(10); return sockets[n - 1]; }
+"""
+
+
+class SignInBeforeFirstHelloTests(PageScriptCase):
+    def test_guest_page_waiting_then_signed_in_elsewhere(self):
+        """A guest page never let in (guests full); the person signs in in another tab of the same browser. v1.0.156
+        drew the top bar in reconnect() before the first hello, when there is no state yet: renderTop() threw,
+        connect() was never reached, and the page stayed refused until it was loaded again. Now the top bar waits for
+        the first hello (start() draws it): the page connects again and is made."""
+        out = self.run_page(SIGNIN_HEAD + """
+            why = { kind: "guests", most: 16 };
+            await import("./js/app.js");
+            (await nth(1)).onclose();                 // refused: guests are full
+            (await nth(2)).onclose();                 // refused again
+            me = OPER; why = null;                    // signed in, in another tab: an operator is never refused
+            const third = await nth(3);
+            if (third) {
+              third.readyState = 1;
+              send(third, { type: "hello", me: OPER, state: STATE });
+              await sleep(50);
+            }
+            done({ sockets: sockets.length, errors: seen.errors, made: seen.made });
+        """, PAGE_STUBS)
+        self.assertEqual(out["errors"], [])
+        self.assertGreaterEqual(out["sockets"], 3, "the page has stopped connecting")
+        self.assertEqual(out["made"], ["run"])

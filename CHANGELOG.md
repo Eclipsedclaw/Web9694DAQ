@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.160 (2026-12-31)
+
+- Waiting page connects after a sign-in elsewhere: a page waiting because guests were full no longer stops trying to connect when the person signs in in another tab before the page ever connected (a bug of v1.0.156, found by the senior)
+
 ## v1.0.159 (2026-12-31)
 
 - Simulator obeys the record limit: the stand-in testDAQ of the tests now ends records after 2 x pulse_lim - 10 samples, as the boards do, so that the tests can cover short records (the senior's review)
