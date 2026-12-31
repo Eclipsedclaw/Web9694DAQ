@@ -76,6 +76,22 @@ class SessionStoreTests(unittest.TestCase):
         self.assertEqual(list(again._by_hash), [store._key(live)])
         self.assertEqual((again.user(live), again.user(idle), again.user(old)), ("view1", None, None))
 
+    def test_n2_sessions_file_that_is_no_object(self):
+        """n2: a sessions.json whose top level is not an object (a list) stopped the server at start (AttributeError of
+        json.load(f).get); it is now read as no sign-ins, and written anew at the next save."""
+        folder = os.path.abspath(os.path.join(TMP, "d7q6_group3_auth", "sessions_list"))
+        shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(folder)
+        path = os.path.join(folder, "sessions.json")
+        for text in ("[1, 2]\n", "3\n", '"x"\n', '{"sessions": [1]}\n'):
+            with self.subTest(text):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                store = Sessions(path)
+                self.assertEqual(store._by_hash, {})
+                token = store.create("view1")
+                self.assertEqual(Sessions(path).user(token), "view1")
+
 
 class LiveConnectionEndTests(WebTestCase):
     """D15: sign-out and a password change ended sign-ins, but not their pages' open live connections (the WebSocket
