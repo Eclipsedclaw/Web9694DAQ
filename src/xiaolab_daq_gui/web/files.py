@@ -45,6 +45,15 @@ class FileAccessError(PermissionError):
     """A path outside the data folders, or one that is not a data file."""
 
 
+def whole_computer(path: str) -> bool:
+    """path is / once resolved: also "//" and /proc/self/root, which abspath keeps (D12: the "never /" rule of the data
+    folders, A23, compared abspath), and a path that cannot be resolved (a link of another account's process)."""
+    try:
+        return os.path.realpath(path) == "/"
+    except OSError:
+        return True
+
+
 BROWSE_LIMIT = 5000
 
 
@@ -611,8 +620,13 @@ class DataFiles:
             raise ValueError("no path given")           # a bad request (400), not a refusal (S7)
         real = os.path.realpath(path)
         for _, root in self.roots():
-            root = os.path.realpath(root)
-            if real == root or real.startswith(root.rstrip("/") + "/"):
+            try:
+                root = os.path.realpath(root)
+            except OSError:
+                continue
+            if root == "/":             # never the whole computer, whatever the list holds (D12)
+                continue
+            if real == root or real.startswith(root + "/"):
                 break
         else:
             raise FileAccessError(f"{path} is not inside a data folder")
