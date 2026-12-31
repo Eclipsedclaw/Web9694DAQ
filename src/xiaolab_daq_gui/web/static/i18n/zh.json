@@ -820,6 +820,7 @@
  "Record limit (pulse_lim)": "记录长度上限（pulse_lim）",
  "pairs of samples, {lo}–{hi}; empty: the board library's 32500": "单位为采样点对，{lo}–{hi}；留空：使用板卡库的 32500",
  "The record limit must be a whole number from {lo} to {hi}, or empty": "记录长度上限必须是 {lo} 到 {hi} 之间的整数，或留空",
+ "The live analysis skips runs whose record limit it does not know: ask data analysis before you change it.": "实时分析会跳过它不知道其记录长度上限的运行：修改前请先询问数据分析。",
  "A record ends after this many pairs of samples: 2000 gives records of 3990 samples (8 µs). Empty: no pulse_lim in the .conf, so the board library's 32500. A testDAQ without this setting ignores it.": "记录在这么多个采样点对之后结束：2000 给出 3990 个采样点（8 µs）的记录。留空：.conf 中没有 pulse_lim，即使用板卡库的 32500。不支持此设置的 testDAQ 会忽略它。",
  "Run started {s} s ago, testDAQ sets up the boards (about 20 s)": "运行已于 {s} 秒前开始，testDAQ 正在配置板卡（约 20 秒）",
  "Run started {s} s ago, testDAQ sets up the boards (about 20 s). This takes longer than usual: the run's log on the Run page (testDAQ output) may say why": "运行已于 {s} 秒前开始，testDAQ 正在配置板卡（约 20 秒）。这次比平常久：运行页面上本次运行的日志（testDAQ 输出）可能说明原因",

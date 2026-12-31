@@ -453,10 +453,12 @@ export function configPage(root, app) {
   }
 
   // the board's record limit (pulse_lim, card D5Q7); empty: not in the file, the board library's 32500. A value out of
-  // range stays here, marked, and is not sent: the server refuses it.
+  // range stays here, marked, and is not sent: the server refuses it. Under it and in its tooltip: the live analysis
+  // skips runs whose limit it does not know (card D8Q4), so a change is agreed with data analysis first.
   function recordLimit(b, i) {
     const s = app.state.config.pulse_lim_spec, msg = h("span.board-msg");
-    const tip = t("A record ends after this many pairs of samples: 2000 gives records of 3990 samples (8 µs). Empty: no pulse_lim in the .conf, so the board library's 32500. A testDAQ without this setting ignores it.");
+    const note = t("The live analysis skips runs whose record limit it does not know: ask data analysis before you change it.");
+    const tip = t("A record ends after this many pairs of samples: 2000 gives records of 3990 samples (8 µs). Empty: no pulse_lim in the .conf, so the board library's 32500. A testDAQ without this setting ignores it.") + " " + note;
     const el = h("input.input.num", { type: "number", min: String(s.lo), max: String(s.hi), disabled: !can, style: "width:90px", title: tip,
                                       "aria-label": t("Record limit (pulse_lim)"), value: b.pulse_lim === null || b.pulse_lim === undefined ? "" : String(b.pulse_lim),
                                       oninput: () => {
@@ -468,8 +470,9 @@ export function configPage(root, app) {
                                         if (ok) { b.pulse_lim = raw === "" ? null : v; edited(); }
                                       } });
     inputs[`board ${i + 1}.pulse_lim`] = el;
-    return h("div.row", h("span.label", { title: tip }, t("Record limit (pulse_lim)")), el,
-             h("span.hint", t("pairs of samples, {lo}–{hi}; empty: the board library's 32500", { lo: s.lo, hi: s.hi })), msg);
+    return [h("div.row", h("span.label", { title: tip }, t("Record limit (pulse_lim)")), el,
+              h("span.hint", t("pairs of samples, {lo}–{hi}; empty: the board library's 32500", { lo: s.lo, hi: s.hi })), msg),
+            h("div.hint", note)];
   }
 
   function addBoard() {

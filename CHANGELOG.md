@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.149 (2026-12-31)
+
+- Record limit hint about the live analysis: under each board's record limit, and in its tooltip, the Configuration page now says that the live analysis skips runs whose record limit it does not know, so ask data analysis before changing it
+
 ## v1.0.148 (2026-12-31)
 
 - Record limit pulse_lim from 600 (card D8Q4): the page now accepts a record limit (pulse_lim) from 600 instead of 1200, so the LYSO board can end its records at 1190 samples (2.38 us); it needs the testDAQ that takes 600, installed first (card D8Q4)
