@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.124 (2026-12-31)
+
+- Other sites' pages cannot read the interface: pages from other sites, or from other programs on this computer, can no longer read the server's data through your browser (3b, D17)
+
 ## v1.0.123 (2026-12-31)
 
 - Sign-out and new passwords close live pages: signing out, or setting a new password, now also closes the live connections of the sign-ins it ended (3b, D15)

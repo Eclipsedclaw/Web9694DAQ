@@ -61,10 +61,23 @@ def host_name(host: str) -> str:
     return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
 
 
+def foreign(request: web.Request) -> bool:
+    """Whether the browser says this request comes from another site or page (D17: reads, GET and HEAD, had no
+    such check; changes have their own below): Sec-Fetch-Site cross-site, or same-site (another program on this
+    computer, on another port, is the same site), or an Origin of another host. Requests without these headers
+    (scripts, curl) and the page's own (same-origin, or none: an address typed or a bookmark) pass."""
+    if request.headers.get("Sec-Fetch-Site", "").lower() in ("cross-site", "same-site"):
+        return True
+    origin = request.headers.get("Origin")
+    return bool(origin) and urlsplit(origin).netloc != request.host
+
+
 @web.middleware
 async def guard(request: web.Request, handler):
     if host_name(request.host or "") not in LOCAL_NAMES:
         return fail(403, "open the page as http://localhost:PORT (through ssh -L)")
+    if request.path.startswith("/api/") and foreign(request):
+        return fail(403, "the XIAOLAB DAQ interface answers its own page only")
     st: Station = request.app["station"]
     token = request.cookies.get(COOKIE)
     name = st.sessions.user(token, st.accounts.stamp)
