@@ -317,7 +317,10 @@ async def logout(request: web.Request) -> web.Response:
     st: Station = request.app["station"]
     if request["user"]:
         st.activity(request["user"], "signed out")
-    st.sessions.end(request.cookies.get(COOKIE))
+    token = request.cookies.get(COOKIE)
+    st.sessions.end(token)
+    if token:           # its live connections too: they went on getting everything after the sign-out (D15)
+        st.drop_clients(lambda c: c.token == token)
     response = web.json_response({"ok": True})
     response.del_cookie(COOKIE, path="/")
     return response
@@ -336,6 +339,8 @@ async def change_password(request):
         raise PermissionError("the present password is not right")
     await asyncio.to_thread(st.accounts.set_password, request["user"], str(data.get("new", "")))
     st.sessions.end_user(request["user"], keep=request["token"], stamp=st.accounts.stamp(request["user"]))
+    # and the live connections of the sign-ins it ended, not of this one (D15)
+    st.drop_clients(lambda c: c.user == request["user"] and c.token != request["token"])
     st.activity(request["user"], "changed own password")
     return {"ok": True}
 
@@ -369,7 +374,8 @@ async def change_user(request):
         await asyncio.to_thread(st.accounts.set_password, name, str(data["password"]))
         st.sessions.end_user(name, keep=request["token"] if name == request["user"] else None,
                              stamp=st.accounts.stamp(name))
-        st.drop_clients(lambda c: c.user == name and name != request["user"])
+        # an admin's own new password: the other sign-ins' live connections too, not this one's (D15)
+        st.drop_clients(lambda c: c.user == name and (name != request["user"] or c.token != request["token"]))
         st.activity(request["user"], "set a new password", name)
     return {"users": st.accounts.listing()}
 
@@ -407,7 +413,7 @@ async def events(request: web.Request):
     ws = web.WebSocketResponse(heartbeat=25, max_msg_size=1 << 16)
     await ws.prepare(request)
     request.app["sockets"].add(ws)              # closed when the server stops (I2)
-    client = st.add_client(request["user"], request["role"])
+    client = st.add_client(request["user"], request["role"], request["token"])
 
     async def pump():
         await ws.send_json({"type": "hello", "me": me(request), "state": st.state()})

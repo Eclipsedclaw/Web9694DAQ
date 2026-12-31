@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.123 (2026-12-31)
+
+- Sign-out and new passwords close live pages: signing out, or setting a new password, now also closes the live connections of the sign-ins it ended (3b, D15)
+
 ## v1.0.122 (2026-12-31)
 
 - Expired sign-ins removed from sessions.json: sign-ins that have run out are now removed from the server's sign-in file instead of piling up (3b, D13)

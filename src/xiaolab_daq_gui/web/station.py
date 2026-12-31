@@ -114,8 +114,9 @@ def config_from_dict(data: dict) -> DaqConfig:
 
 
 class Client:
-    def __init__(self, user: str | None, role: str | None):
+    def __init__(self, user: str | None, role: str | None, token: str | None = None):
         self.user, self.role = user, role
+        self.token = token          # its sign-in (None for guests): closed when that ends (D15)
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=CLIENT_QUEUE)
         self.overflow = False
         self.closing = False        # its rights changed: the connection is closed
@@ -228,8 +229,8 @@ class Station:
             await asyncio.sleep(5)
 
     # ---- pages ----
-    def add_client(self, user: str | None, role: str | None) -> Client:
-        c = Client(user, role)
+    def add_client(self, user: str | None, role: str | None, token: str | None = None) -> Client:
+        c = Client(user, role, token)
         self.clients.add(c)
         return c
 

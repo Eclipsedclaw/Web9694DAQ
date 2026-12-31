@@ -11,6 +11,10 @@ import time
 import unittest
 from unittest import mock
 
+import aiohttp
+from aiohttp import WSCloseCode
+from aiohttp.test_utils import TestClient
+
 from xiaolab_daq_gui.web import server
 from xiaolab_daq_gui.web.accounts import SESSION_IDLE_S, SESSION_MAX_S, Sessions
 from tests.test_web import CHANGE, PASSWORD, TMP, WebTestCase
@@ -69,3 +73,70 @@ class SessionStoreTests(unittest.TestCase):
         again = Sessions(path)
         self.assertEqual(list(again._by_hash), [store._key(live)])
         self.assertEqual((again.user(live), again.user(idle), again.user(old)), ("view1", None, None))
+
+
+class LiveConnectionEndTests(WebTestCase):
+    """D15: sign-out and a password change ended sign-ins, but not their pages' open live connections (the WebSocket
+    of /api/events), which went on getting everything. Those are now closed as for a changed role ("sign in again":
+    the page connects again and is checked again); the browser that made the change keeps its connection."""
+
+    async def browser(self, name=None, client=None):
+        """A browser on this server (another one unless client is given), signed in as name (None: a guest), with
+        its live connection open."""
+        if client is None:
+            client = TestClient(self.client.server)
+            self.addAsyncCleanup(client.close)
+        if name:
+            await self.login(name, client=client)
+        ws = await client.ws_connect("/api/events")
+        self.assertEqual((await ws.receive_json())["type"], "hello")
+        return client, ws
+
+    async def closed(self, ws):
+        """(code, reason) of the server's closing of a live connection (its other messages are skipped)."""
+        async def close_frame():
+            while True:
+                msg = await ws.receive()
+                if msg.type == aiohttp.WSMsgType.CLOSE:
+                    return msg.data, msg.extra
+                if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.ERROR):
+                    return msg.type
+        return await asyncio.wait_for(close_frame(), 10)
+
+    async def settled(self, n):
+        """Until the server has n live connections, none of them being closed."""
+        async def done():
+            return len(self.station.clients) == n and not any(c.closing for c in self.station.clients)
+        await self.wait(done, 10, f"{n} open live connections")
+
+    async def test_d15_sign_out_closes_its_live_connections(self):
+        _, mine = await self.browser("view1", self.client)
+        _, theirs = await self.browser("view1")                     # the same name in another browser
+        _, guest = await self.browser()
+        r = await self.client.post("/api/logout", headers=CHANGE)
+        self.assertEqual(r.status, 200)
+        self.assertEqual(await self.closed(mine), (WSCloseCode.POLICY_VIOLATION, "sign in again"))
+        await self.settled(2)
+        self.assertFalse(theirs.closed or guest.closed)
+
+    async def test_d15_password_change_closes_the_other_sign_ins(self):
+        _, mine = await self.browser("view1", self.client)
+        other, theirs = await self.browser("view1")
+        _, someone = await self.browser("oper1")
+        r = await self.client.post("/api/password", json={"old": PASSWORD, "new": "a new password 1"}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertEqual(await self.closed(theirs), (WSCloseCode.POLICY_VIOLATION, "sign in again"))
+        await self.settled(2)
+        self.assertFalse(mine.closed or someone.closed)
+        self.assertIsNone((await (await other.get("/api/me")).json())["user"])      # signed out there (A11)
+        self.assertEqual((await (await self.client.get("/api/me")).json())["user"], "view1")
+        # an admin's own new password, set on the Users page: the same
+        await mine.close()
+        await self.settled(1)                                       # someone's
+        _, mine = await self.browser("admin1", self.client)
+        _, theirs = await self.browser("admin1")
+        r = await self.client.put("/api/users/admin1", json={"password": "a new password 2"}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertEqual(await self.closed(theirs), (WSCloseCode.POLICY_VIOLATION, "sign in again"))
+        await self.settled(2)               # this browser's (now admin1) and someone's
+        self.assertFalse(mine.closed or someone.closed)
