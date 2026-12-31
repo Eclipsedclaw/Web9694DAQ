@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.157 (2026-12-31)
+
+- Damaged sign-in entries dropped: a sessions.json entry without a name is now dropped when the server reads the file, instead of giving server errors later (the senior's finding 4)
+
 ## v1.0.156 (2026-12-31)
 
 - Top bar shows an ended sign-in: a page whose sign-in ended while it could not connect now shows it in its top bar at once, with Sign in (the senior's finding 3)
