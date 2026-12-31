@@ -17,6 +17,7 @@ from collections import deque
 
 from xiaolab_daq_gui.core.system import ping
 from xiaolab_daq_gui.web.converter import MAX_WAITING, MAX_WAITING_PER_USER
+from xiaolab_daq_gui.web.settings import own_folders
 
 OUTPUT_SUFFIXES = (".png", ".pdf", ".svg", ".txt", ".csv", ".json", ".log", ".root")
 TRIGGERS = re.compile(r"^(short|all|\d+(-\d+)?(,\d+(-\d+)?)*)$")
@@ -121,7 +122,7 @@ class ToolJobs:
                     self._publish(job)
 
     async def _run(self, job: dict) -> None:
-        os.makedirs(job["out"], exist_ok=True)
+        own_folders(job["out"])         # no group write: the scripts write their outputs into it (D2)
         job["status"], job["started"] = "running", time.time()
         job["output"].append("$ " + " ".join(shlex.quote(c) for c in job["command"]))
         self._publish(job)

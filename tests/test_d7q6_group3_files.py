@@ -4,6 +4,7 @@ reviewers' IDs D12, B13, B14, D2, B6, and the overflows O1, O2), each test faili
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 from unittest import mock
 
@@ -11,7 +12,8 @@ from xiaolab_daq_gui.core.daqconfig import ConfigError, check_config, config_fro
 from xiaolab_daq_gui.web.files import DataFiles, FileAccessError
 from xiaolab_daq_gui.web.settings import ServerSettings, load_settings, save_settings, settings_path
 from tests.test_core import lab_config
-from tests.test_web import CHANGE, WebTestCase
+from tests.test_d7q6_runs import disk
+from tests.test_web import CHANGE, WebTestCase, write_dat
 
 SECRET = "hunter2Secret"            # a line of a file that is not a configuration, e.g. a key or a password
 
@@ -179,3 +181,78 @@ class SettingsFileTests(WebTestCase):
         self.assertEqual(r.status, 200, await r.text())
         self.assertEqual((mode(settings_path().parent), mode(settings_path())), (0o755, 0o600))
         self.assertEqual(load_settings().refresh_ms, 300)
+
+
+class WorkFolderTests(WebTestCase):
+    async def idle(self):
+        return not self.station.converter.busy()
+
+    async def test_d2_logs_never_through_a_link(self):
+        """D2: the work folders were made group-writable under UMask 0002 (the lab's), and the conversion and build
+        logs in them were opened through links: a group member's link made the service account append to its own
+        files. A link (raw2root.log, eventbuild.log, raw2root_new's info.txt) is now never written through: the job
+        does not run and says why, and the link stays. The folders the server makes have no group write."""
+        self.addCleanup(os.umask, os.umask(0o002))
+        conv, raw2root = self.station.converter, self.station.settings.raw2root
+        dat = os.path.join(self.root, "data", "run00093.dat")
+        write_dat(dat, [(10010 + k % 2, 1000 * k, 0) for k in range(200)])
+        victim = os.path.join(self.root, "victim.txt")          # stands for a file of the service account's
+        with open(victim, "w") as f:
+            f.write("keep\n")
+        shared = os.path.join(self.root, "shared")              # a work folder made group-writable before
+        os.makedirs(shared, mode=0o775)
+        links = [os.path.join(shared, name) for name in ("raw2root.log", "eventbuild.log")]
+        for link in links:
+            os.symlink(victim, link)
+        conv.add([dat], shared, raw2root)
+        conv.add_builds([dat], shared, 1000)
+        await self.wait(self.idle, 30, "the jobs")
+        os.remove(links[0])
+        os.symlink(victim, os.path.join(shared, "info.txt"))   # raw2root_new would write it through the link
+        conv.add([dat], shared, raw2root)
+        await self.wait(self.idle, 30, "the job")
+        for result, link in zip(list(conv.history)[-3:], links + [os.path.join(shared, "info.txt")]):
+            self.assertEqual(result["status"], "failed", result)
+            self.assertEqual(result["message"], f"{link} is a link or not a plain file: the server never writes "
+                                                "through one, so this job did not run")
+        with open(victim) as f:
+            self.assertEqual(f.read(), "keep\n")
+        self.assertTrue(os.path.islink(links[1]) and os.path.islink(os.path.join(shared, "info.txt")))
+        self.assertEqual(mode(shared), 0o775)                   # a folder that was there keeps its mode
+        with disk(free=150e9):                                  # a guest builds events: as before, in folders of
+            r = await self.client.post("/api/root/build", json={"path": dat}, headers=CHANGE)    # the server's own
+            self.assertEqual(r.status, 200, await r.text())
+            await self.wait(self.idle, 60, "the events")
+        self.assertEqual(conv.history[-1]["status"], "ok", conv.history[-1])
+        users = os.path.join(self.root, "runs", "users")
+        for folder in (users, os.path.join(users, "guest"), os.path.join(users, "guest", "convert")):
+            self.assertEqual(mode(folder), 0o755, folder)
+        log = os.path.join(users, "guest", "convert", "eventbuild.log")
+        self.assertEqual(mode(log), 0o664)                      # 0666 less the umask, as before
+        with open(log) as f:
+            self.assertIn("run00093.dat: ok", f.read())
+        scripts = os.path.join(self.root, "scripts")            # an analysis job: its output folder
+        os.makedirs(scripts)
+        with open(os.path.join(scripts, "analyze_baseline.py"), "w") as f:
+            f.write("print('done')\n")
+        s = self.station.settings
+        s.scripts_dir, s.analysis_python, s.root_setup = scripts, sys.executable, ""
+        r = await self.client.post("/api/tools/run", json={"kind": "baseline", "path": dat[:-4] + "_events.root"},
+                                   headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        job_id = (await r.json())["id"]
+
+        async def done():
+            return self.station.tools.jobs[job_id]["status"] in ("done", "failed")
+        await self.wait(done, 30, "the analysis job")
+        self.assertEqual(self.station.tools.jobs[job_id]["status"], "done", self.station.tools.jobs[job_id])
+        self.assertEqual(mode(os.path.join(users, "guest", "run00093_events_baseline")), 0o755)
+        await self.login("oper1")                               # and a run's own folder
+        r = await self.client.post("/api/run/start", json={}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertEqual(mode((await r.json())["run_dir"]), 0o755)
+        self.assertEqual((await self.client.post("/api/run/stop", headers=CHANGE)).status, 200)
+
+        async def ended():
+            return self.station.runs.active is None
+        await self.wait(ended, 30, "the end of the run")
