@@ -9,12 +9,15 @@ header, and no foreign Origin). Each action then needs its role: see accounts.py
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import json
 import math
 import mimetypes
 import os
 import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -42,6 +45,9 @@ EXPORT_MAX_S = 3600             # and one that takes longer than this in all, so
 LOGIN_WAIT_MAX_S = 30           # a wrong password: the next try of that name waits 0.5 s, 1 s, 2 s, ... up to this
 LOGIN_CHECKS = 2                # password checks at once (scrypt: 16 MB and 50 ms each)
 LOGIN_NAMES_KEPT = 5000         # names with failed tries remembered at most
+VIEWER_THREADS = 4              # threads for the heavy requests of the file and live views, apart (D8)
+LIVE_MAX = 32                   # open pages (live connections) at most (D8) ...
+LIVE_PER_ONE = 8                # ... and of one signed-in name, or of the guests of one address
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
                                "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
@@ -430,10 +436,19 @@ async def events(request: web.Request):
     origin = request.headers.get("Origin")
     if origin and urlsplit(origin).netloc != request.host:
         raise PermissionError("the live events are for the XIAOLAB DAQ page only")
+    # at most LIVE_PER_ONE pages of one signed-in name, or of the guests of one address, and LIVE_MAX in all (D8: no
+    # limit); counted from here, so that connections still being made count too
+    live = request.app["live"]
+    who = ("name", request["user"]) if request["user"] else ("guest", request.remote)
+    if live[who] >= LIVE_PER_ONE:
+        return fail(429, f"{'this name has' if request['user'] else 'guests have'} {LIVE_PER_ONE} pages open (live "
+                         "connections), the most allowed: close one first")
+    if sum(live.values()) >= LIVE_MAX:
+        return fail(429, f"{LIVE_MAX} pages are open on this server (live connections), the most allowed: close one "
+                         "first")
+    live[who] += 1
     ws = web.WebSocketResponse(heartbeat=25, max_msg_size=1 << 16)
-    await ws.prepare(request)
-    request.app["sockets"].add(ws)              # closed when the server stops (I2)
-    client = st.add_client(request["user"], request["role"], request["token"])
+    client = sender = None
 
     async def pump():
         await ws.send_json({"type": "hello", "me": me(request), "state": st.state()})
@@ -450,15 +465,23 @@ async def events(request: web.Request):
                 continue
             await ws.send_json(message)
 
-    sender = asyncio.create_task(pump())
     try:
+        await ws.prepare(request)
+        request.app["sockets"].add(ws)          # closed when the server stops (I2)
+        client = st.add_client(request["user"], request["role"], request["token"])
+        sender = asyncio.create_task(pump())
         async for msg in ws:
             if msg.type == WSMsgType.ERROR:
                 break
     finally:
-        sender.cancel()
-        st.remove_client(client)
+        if sender is not None:
+            sender.cancel()
+        if client is not None:
+            st.remove_client(client)
         request.app["sockets"].discard(ws)
+        live[who] -= 1
+        if live[who] <= 0:
+            del live[who]
     return ws
 
 
@@ -692,6 +715,14 @@ async def browse_folder(request):
 
 
 # ---- data files ----
+async def viewer_work(request: web.Request, fn, *args):
+    """fn(*args) in the viewers' own threads, at most VIEWER_THREADS at once (D8): the heavy requests of the file and
+    live views ran in the pool of asyncio.to_thread, as many at once as were sent, with the run's own work (the data
+    files it follows, its records), which could then wait behind them."""
+    return await asyncio.get_running_loop().run_in_executor(
+        request.app["viewer_pool"], functools.partial(contextvars.copy_context().run, fn, *args))
+
+
 @api("viewer")
 async def files_list(request):
     st: Station = request.app["station"]
@@ -703,7 +734,7 @@ async def files_list(request):
 @api("viewer")
 async def files_info(request):
     st: Station = request.app["station"]
-    return await asyncio.to_thread(st.files.info, request.query.get("path", ""), st.cfg)
+    return await viewer_work(request, st.files.info, request.query.get("path", ""), st.cfg)
 
 
 @api("viewer")
@@ -714,16 +745,16 @@ async def files_waveforms(request):
             int_query(request, "x0", 0, 0), int_query(request, "x1", None, 0), int_query(request, "bins", 800, 16, 4000),
             span_query(request), channels_query(request), int_query(request, "full", 0, 0, 1) == 1)
     if not args[-1]:
-        return await asyncio.to_thread(st.files.waveforms, *args)
+        return await viewer_work(request, st.files.waveforms, *args)
     # every sample: its JSON is made in the same thread, not in the server's event loop (D9, like L20 for live)
-    text = await asyncio.to_thread(lambda: json.dumps(st.files.waveforms(*args)))
+    text = await viewer_work(request, lambda: json.dumps(st.files.waveforms(*args)))
     return web.Response(text=text, content_type="application/json")
 
 
 @api("viewer")
 async def files_overview(request):
     st: Station = request.app["station"]
-    return await asyncio.to_thread(st.files.overview, request.query.get("path", ""), st.cfg)
+    return await viewer_work(request, st.files.overview, request.query.get("path", ""), st.cfg)
 
 
 @api("viewer")
@@ -737,9 +768,9 @@ async def files_timestamps(request):
             raise ValueError("at must be a time in seconds, 0 or more")
     else:
         at = None
-    return await asyncio.to_thread(st.files.timestamps, request.query.get("path", ""), st.cfg,
-                                   int_query(request, "board", None, 0, 999), int_query(request, "channel", None, 0, 7),
-                                   int_query(request, "page", 0, 0), int_query(request, "size", 100, 10, 1000), at)
+    return await viewer_work(request, st.files.timestamps, request.query.get("path", ""), st.cfg,
+                             int_query(request, "board", None, 0, 999), int_query(request, "channel", None, 0, 7),
+                             int_query(request, "page", 0, 0), int_query(request, "size", 100, 10, 1000), at)
 
 
 @api("viewer")
@@ -757,14 +788,14 @@ async def live_waveforms(request):
             return {"same": True, "seq": st.runs.live_seq}
         snap = st.runs.live_snapshot(args[0], args[6])
         # their samples are read from the data files and worked out in a thread, not in the event loop
-        text = await asyncio.to_thread(lambda: json.dumps(st.runs.live_aggregate(
+        text = await viewer_work(request, lambda: json.dumps(st.runs.live_aggregate(
             snap, args[0], args[6], agg, n, args[1], args[2], args[3], args[5], args[7])))
         return web.Response(text=text, content_type="application/json")
     await st.runs.refresh_tail()    # the newest records, from the end of the data file (v1.0.42)
     if not args[-1]:
         return st.runs.live_waveforms(*args)
     # every sample of 8 channels: 1.5 MB of JSON, made in a thread, not in the server's event loop (L20)
-    text = await asyncio.to_thread(lambda: json.dumps(st.runs.live_waveforms(*args)))
+    text = await viewer_work(request, lambda: json.dumps(st.runs.live_waveforms(*args)))
     return web.Response(text=text, content_type="application/json")
 
 
@@ -773,8 +804,9 @@ async def files_combined(request):
     """The combined plot of a file: channels of several boards, waveform k of the first and the nearest of the others."""
     st: Station = request.app["station"]
     traces, q = traces_query(request), combined_query(request)
-    return await asyncio.to_thread(st.files.combined, request.query.get("path", ""), st.cfg, int_query(request, "event", 0, 0),
-                                   traces, q["t_lo"], q["t_hi"], q["bins"], q["yunit"], q["align"], q["window"])
+    return await viewer_work(request, st.files.combined, request.query.get("path", ""), st.cfg,
+                             int_query(request, "event", 0, 0), traces, q["t_lo"], q["t_hi"], q["bins"], q["yunit"],
+                             q["align"], q["window"])
 
 
 @api("viewer")
@@ -786,8 +818,8 @@ async def live_combined(request):
         return {"same": True, "seq": st.runs.live_seq}
     traces, q = traces_query(request), combined_query(request)
     snap = st.runs.combined_snapshot(traces)
-    return await asyncio.to_thread(st.runs.live_combined, snap, traces, q["t_lo"], q["t_hi"], q["bins"], q["yunit"],
-                                   q["align"], q["window"])
+    return await viewer_work(request, st.runs.live_combined, snap, traces, q["t_lo"], q["t_hi"], q["bins"], q["yunit"],
+                             q["align"], q["window"])
 
 
 @api("viewer")
@@ -954,6 +986,8 @@ def create_app(station: Station | None = None) -> web.Application:
     app["background"] = set()
     app["export_lock"] = asyncio.Lock()         # one text export at a time
     app["sockets"] = set()                      # the pages' live connections
+    app["live"] = Counter()                     # ("name", user) or ("guest", address) -> its live connections (D8)
+    app["viewer_pool"] = ThreadPoolExecutor(VIEWER_THREADS, thread_name_prefix="viewer")   # viewer_work() (D8)
     app["index"] = (STATIC / "index.html").read_text(encoding="utf-8").replace("{{version}}", __version__)
     app.on_response_prepare.append(security_headers)
     r = app.router
@@ -1015,6 +1049,7 @@ def create_app(station: Station | None = None) -> web.Application:
     async def cleanup(app):
         for task in app["background"]:
             task.cancel()
+        app["viewer_pool"].shutdown(wait=False, cancel_futures=True)     # the work still waiting is dropped (D8)
         await app["station"].stop()
 
     async def shutdown(app):

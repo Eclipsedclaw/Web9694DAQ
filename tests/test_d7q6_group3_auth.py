@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import shutil
+import threading
 import time
 import unittest
 from unittest import mock
@@ -192,3 +193,74 @@ class ExportTimeLimitTests(WebTestCase):
         r = await self.client.get("/api/files/events_text", params=q)                  # the slot is free again
         self.assertEqual(r.status, 200)
         self.assertEqual(await r.text(), full)
+
+
+class ViewerLimitTests(WebTestCase):
+    """D8: the heavy requests of the file and live views ran in the pool of asyncio.to_thread, as many at once as were
+    sent, with the run's own work, which could wait behind them; and open live connections had no limit."""
+
+    async def test_d8_viewer_threads(self):
+        """The viewers' heavy work runs in their own threads, VIEWER_THREADS at once; the others wait their turn, and
+        the pool of asyncio.to_thread (the run's work) stays free meanwhile. The pool ends with the server."""
+        await self.login("view1")
+        dat = os.path.join(self.root, "data", "run00094.dat")
+        write_dat(dat, [(10010 + c, 5000, 0) for c in range(8)])
+        real, inside, go = self.station.files.info, [], threading.Event()
+
+        def info(*args):
+            inside.append(threading.current_thread().name)
+            go.wait(20)
+            return real(*args)
+        with mock.patch.object(self.station.files, "info", info):
+            asks = [asyncio.ensure_future(self.client.get("/api/files/info", params={"path": dat})) for _ in range(6)]
+            try:
+                async def busy():
+                    return len(inside) >= server.VIEWER_THREADS
+                await self.wait(busy, 10, "the viewers' threads at work")
+                await asyncio.sleep(0.3)
+                self.assertEqual(len(inside), server.VIEWER_THREADS)            # the others wait for a thread
+                self.assertEqual(await asyncio.wait_for(asyncio.to_thread(lambda: "free"), 5), "free")
+            finally:
+                go.set()
+            answers = await asyncio.gather(*asks)
+        self.assertEqual([a.status for a in answers], [200] * 6)
+        self.assertEqual((await answers[0].json())["waveforms"], 8)
+        self.assertEqual(len(inside), 6)
+        self.assertTrue(all(name.startswith("viewer") for name in inside), inside)
+        pool = self.client.app["viewer_pool"]
+        await self.client.close()                                               # the server stops
+        with self.assertRaises(RuntimeError):                                   # its pool is shut down
+            pool.submit(print)
+
+    async def test_d8_live_connection_cap(self):
+        """At most LIVE_PER_ONE pages of one signed-in name, or of the guests of one address (all guests come through
+        the ssh tunnel), and LIVE_MAX in all: more are refused (429) with the reason; a closed page frees its place."""
+        await self.login("view1")
+        guest, oper = TestClient(self.client.server), TestClient(self.client.server)
+        self.addAsyncCleanup(guest.close)
+        self.addAsyncCleanup(oper.close)
+        await self.login("oper1", client=oper)
+
+        async def refused(client, reason):
+            with self.assertRaises(aiohttp.WSServerHandshakeError) as caught:
+                await client.ws_connect("/api/events")
+            self.assertEqual(caught.exception.status, 429)
+            r = await client.get("/api/events")                                 # the same, as a plain request
+            self.assertEqual(r.status, 429)
+            self.assertIn(reason, (await r.json())["error"])
+
+        with mock.patch.object(server, "LIVE_MAX", 4), mock.patch.object(server, "LIVE_PER_ONE", 2):
+            mine = [await self.client.ws_connect("/api/events") for _ in range(2)]
+            await refused(self.client, "this name has 2 pages open")
+            guests = [await guest.ws_connect("/api/events") for _ in range(2)]
+            await refused(guest, "guests have 2 pages open")
+            await refused(oper, "4 pages are open on this server")
+            await mine[0].close()
+
+            async def freed():
+                return sum(self.client.app["live"].values()) == 3
+            await self.wait(freed, 10, "the place of a closed page")
+            ws = await oper.ws_connect("/api/events")
+            self.assertEqual((await ws.receive_json())["type"], "hello")
+        self.assertEqual(len(self.station.clients), 4)
+        self.assertFalse(any(w.closed for w in mine[1:] + guests))
