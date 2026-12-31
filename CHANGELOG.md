@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.134 (2026-12-31)
+
+- Display-only parts deleted while no server runs: when a run is shown live only (no .dat file) and the web server is not running, the program now deletes its own finished temporary parts itself, so the disk no longer fills up (C14)
+
 ## v1.0.133 (2026-12-31)
 
 - Server logs never written through a link: conversion and build logs are never written through a link (the job stops and says why), and the folders the server makes for itself are not group-writable (3b, D2)
