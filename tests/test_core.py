@@ -230,6 +230,13 @@ class RecordLimitTests(unittest.TestCase):
         self.assertEqual([(p.level, p.message) for p in check_config(cfg, check_paths=False)
                           if p.where == "board 8.pulse_lim"],
                          [("error", "pulse_lim = 9 is outside [10, 32500] (testDAQ stops)")])
+        # the senior (2026-12-31): records that end before the trigger (2 x limit - 10 <= 2 x pulse_pre) hold no pulse
+        edge = (2 * cfg.global_config.pulse_pre + 10) // 2           # the highest such limit: 25 for pulse_pre 20
+        for value, words in ((edge, "hold only baseline, no pulse"), (edge + 1, "counted as short")):
+            cfg.board_by_id(8).pulse_lim = value
+            [found] = [p for p in check_config(cfg, check_paths=False) if p.where == "board 8.pulse_lim"]
+            self.assertEqual(found.level, "warning")
+            self.assertIn(words, found.message)
 
 
 class RunFolderTests(unittest.TestCase):
