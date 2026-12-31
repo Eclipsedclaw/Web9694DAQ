@@ -92,6 +92,26 @@ class SessionStoreTests(unittest.TestCase):
                 token = store.create("view1")
                 self.assertEqual(Sessions(path).user(token), "view1")
 
+    def test_reader3_entry_without_a_name(self):
+        """Reader 3, finding 4: an entry with "seen" and "created" but no "name" (or one that is no text) was kept; a
+        request with its token, and another account's password change (end_user), then gave a 500 (KeyError). It is
+        now dropped when the store loads; the other sign-ins stay."""
+        folder = os.path.abspath(os.path.join(TMP, "d7q6_group3_auth", "sessions_noname"))
+        shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(folder)
+        path = os.path.join(folder, "sessions.json")
+        store = Sessions(path)
+        good, now = store.create("view1"), time.time()
+        bad = {store._key(f"token {k}"): {**extra, "created": now, "seen": now, "stamp": None}
+               for k, extra in enumerate(({}, {"name": None}, {"name": 7}))}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"sessions": {**store._by_hash, **bad}}, f)
+        again = Sessions(path)
+        self.assertEqual(list(again._by_hash), [store._key(good)])
+        self.assertEqual([again.user(f"token {k}") for k in range(3)], [None] * 3)
+        again.end_user("oper1")                                     # another account's password change
+        self.assertEqual(again.user(good), "view1")
+
 
 class LiveConnectionEndTests(WebTestCase):
     """D15: sign-out and a password change ended sign-ins, but not their pages' open live connections (the WebSocket

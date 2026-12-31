@@ -244,9 +244,9 @@ class Sessions:
         sessions.json only grew); also entries that are not sign-ins of this server."""
         now = time.time()
 
-        def live(s) -> bool:
-            try:
-                return not self._expired(s, now)
+        def live(s) -> bool:        # also a text "name" (reader 3, finding 4: an entry without one was kept, and its
+            try:                    # token, or another account's password change, then gave a 500)
+                return isinstance(s["name"], str) and not self._expired(s, now)
             except (KeyError, TypeError):
                 return False
         self._by_hash = {k: s for k, s in self._by_hash.items() if live(s)}
