@@ -26,7 +26,7 @@ from xiaolab_daq_gui.core.daqconfig import (CHANNELS, CTRL_MODES, GLOBAL_SPECS, 
 from xiaolab_daq_gui.core.system import memory
 from xiaolab_daq_gui.web.accounts import Accounts, Sessions
 from xiaolab_daq_gui.web.converter import RootConverter
-from xiaolab_daq_gui.web.files import DataFiles, RunRecords
+from xiaolab_daq_gui.web.files import DataFiles, RunRecords, whole_computer
 from xiaolab_daq_gui.web.runs import RunManager
 from xiaolab_daq_gui.web.sequence import SequenceManager
 from xiaolab_daq_gui.web.settings import (ADMIN_ONLY, SETTING_KINDS, ServerSettings, coerce, config_dir, load_settings,
@@ -470,6 +470,13 @@ class Station:
             if key in ADMIN_ONLY and not is_admin:
                 raise PermissionError(f"only admins may change {key}")
             setattr(new, key, coerce(key, value, getattr(new, key)))
+        for d in new.data_dirs if "data_dirs" in changes else ():      # never the whole computer, however it is
+            try:                                                        # written: "//", /proc/self/root (D12)
+                whole = os.path.realpath(os.path.expanduser(d)) == "/"
+            except OSError as err:
+                raise ValueError(f"data_dirs: {d} cannot be followed ({err.strerror or err}); not saved") from None
+            if whole:
+                raise ValueError(f"data_dirs: {d} is the whole computer (/), not a data folder; not saved")
         loaded = None
         if "config_file" in changes:    # its file is loaded before the setting is saved (2.1, 1.7)
             new.config_file, loaded = self._check_start_config(new.config_file)
@@ -490,8 +497,9 @@ class Station:
     def data_roots(self) -> list[tuple[str, str]]:
         """The folders whose data files users may open: the raw data folder of the configuration being edited, and
         of the run going (L23: changing the first during a run made the run's own files unreachable), the save
-        folder and the extra data folders (never "/", A23). The folder checks are kept for 5 s: they may reach a
-        network folder, and this is asked for in the server's event loop (A5)."""
+        folder and the extra data folders (never "/", A23, also not written "//" or /proc/self/root, D12). The folder
+        checks are kept for 5 s: they may reach a network folder, and this is asked for in the server's event loop
+        (A5)."""
         g = self.cfg.global_config
         out = [("raw data", os.path.abspath(raw_folder(g.rawdataFileDir, self.cfg_base())))]
         a = self.runs.active if hasattr(self, "runs") else None
@@ -505,7 +513,7 @@ class Station:
             return hit[2]
         seen, roots = set(), []
         for label, path in out:
-            if path not in seen and path != "/" and os.path.isdir(path):
+            if path not in seen and not whole_computer(path) and os.path.isdir(path):
                 seen.add(path)
                 roots.append((label, path))
         self._roots_cache = (key, time.monotonic(), roots)

@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.127 (2026-12-31)
+
+- Data folders that lead to / are refused: a data folder written "//", /proc/self/root or a link to / is refused on Save and left out if saved before (3b, D12)
+
 ## v1.0.126 (2026-12-31)
 
 - Viewer work in own threads, live pages capped: heavy plot and file requests now have their own 4 threads so they never slow the run, and open pages are limited to 32 in all and 8 per name (3b, D8)
