@@ -89,7 +89,8 @@ function buildRunPage(root, app, started) {
   const build = toggle(t("Build events"), app.state.settings.values.build_events, async (on) => {
     try { await put("/api/settings", { changes: { build_events: on } }); } catch (err) { fail(err); build.input.checked = !on; }
   }, { disabled: !app.can("control") });
-  build.title = t("When the run ends, also NAME_events.root next to each .root file: the waveforms of every card grouped by trigger time tag, one entry per trigger (window: Settings)");
+  build.title = t("When the run ends, also NAME_events.root next to each .root file: the waveforms of every card grouped by trigger time tag, one entry per trigger (window: Settings)")
+    + ". " + t("Built per 2 GiB part: a trigger split over two parts gives two incomplete events (up to about 0.5–1 % of events)");  // (A7)
   // the .dat file on or off: writeRawFile of the configuration of the next run, as on the Configuration page before
   // (Save there writes it into the file); a run or sequence going keeps its own. The changes go in click order.
   const rawOn = () => Boolean(app.state.config.config.global.writeRawFile);

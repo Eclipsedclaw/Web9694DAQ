@@ -38,6 +38,8 @@ export default {
       h("div.row", convertBtn, h("span.hint", t(".dat → .root next to it, checked; never over an existing .root"))),
       h("div.row", buildBtn, h("span.label", t("window (ns)")), windowIn,
         h("span.hint", t(".dat → NAME_events.root next to it: one entry per trigger with every card's waveforms (raw2root_new's names)"))),
+      // each .dat part is built alone (A7): testDAQ starts a new part between two blocks of the cards, not between triggers
+      h("div.hint", t("Built per 2 GiB part: a trigger split over two parts gives two incomplete events (up to about 0.5–1 % of events)")),
       h("div.row", exportBtn, h("span.label", t("from event")), exFirst, h("span.label", t("events")), exCount,
         h("span.label", t("card (brdID)")), exCard, h("span.hint", t("the same events, as text: a column per channel"))),
       h("div.row", baselineBtn, h("span.hint", t("analyze_baseline.py: pedestal and noise of every channel"))),

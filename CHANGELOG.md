@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.141 (2026-12-31)
+
+- Events built per 2 GiB part, said on the page: beside Build events, the page and the README now say that each 2 GiB part is built alone, so a trigger split over two parts becomes two incomplete events (up to about 0.5-1 % of events) (A7)
+
 ## v1.0.140 (2026-12-31)
 
 - Build folder and workspace checked: build.sh refuses a folder name with blanks or other unsafe characters, and a --workspace given on the command line must hold ad9694daqtrigchain; a workspace taken over from the installed service only gets a note (F14)
