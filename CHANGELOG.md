@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.142 (2026-12-31)
+
+- Pause in Combined keeps the event in full: Pause in the Combined view now keeps the event shown with every sample, so zoom, Reset zoom and the y axis work on it instead of fetching the newest live event; changing Match within, Time 0 or the channels takes the newest event again and says so (E2)
+
 ## v1.0.141 (2026-12-31)
 
 - Events built per 2 GiB part, said on the page: beside Build events, the page and the README now say that each 2 GiB part is built alone, so a trigger split over two parts becomes two incomplete events (up to about 0.5-1 % of events) (A7)

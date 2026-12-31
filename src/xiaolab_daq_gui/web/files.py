@@ -241,17 +241,23 @@ MV_PER_ADC = 0.11       # one ADC count, as testdaq.conf says (about 0.11 mV)
 
 
 def trace_view(samples, pre: int, shift_ns: float, t_lo: float | None, t_hi: float | None, bins: int,
-               yunit: str) -> dict:
+               yunit: str, full: bool = False) -> dict:
     """One channel for the combined plot: x in ns from its trigger (sample pre) plus shift_ns, y in yunit (mV or ADC
-    counts from its baseline, or raw ADC counts), the samples of the time window [t_lo, t_hi] thinned like envelope()."""
+    counts from its baseline, or raw ADC counts), the samples of the time window [t_lo, t_hi] thinned like envelope().
+    full (the live view's Pause, E2): every sample of the window as recorded (whole ADC counts, at most MAX_FULL; "cut"
+    says when there were more), not thinned; the page works out the unit itself."""
     if samples is None or not len(samples):
         return {"present": False}
     s = np.asarray(samples)
     first = -pre * SAMPLE_NS + shift_ns                        # the time of sample 0
     i0 = 0 if t_lo is None else max(0, min(len(s), math.floor((t_lo - first) / SAMPLE_NS)))
     i1 = len(s) if t_hi is None else max(i0, min(len(s), math.ceil((t_hi - first) / SAMPLE_NS) + 1))
-    env = envelope(s, i0, i1, bins)
     base = float(s[:BASELINE_SAMPLES].mean())
+    if full:
+        return {"present": True, "mode": "raw", "x0_ns": first + i0 * SAMPLE_NS, "step_ns": SAMPLE_NS,
+                "y": s[i0:min(i1, i0 + MAX_FULL)].astype(int).tolist(), "baseline": base, "nsamps": int(len(s)),
+                "cut": i1 - i0 > MAX_FULL}
+    env = envelope(s, i0, i1, bins)
     y = np.asarray(env["y"], dtype=float)
     if yunit == "mv":
         y = np.round((y - base) * MV_PER_ADC, 3)
@@ -262,14 +268,15 @@ def trace_view(samples, pre: int, shift_ns: float, t_lo: float | None, t_hi: flo
 
 
 def combined_view(picks: list, traces: list[tuple[int, int]], pre: int, ref_ttt: int | None, t_lo: float | None,
-                  t_hi: float | None, bins: int, yunit: str, align: str) -> dict:
+                  t_hi: float | None, bins: int, yunit: str, align: str, full: bool = False) -> dict:
     """Channels of several boards in one plot. picks: per trace (record or None, samples, enabled, why not). Time 0
     is each channel's trigger (sample pre), or (align "timestamp") the reference's, each channel placed by its
-    timestamp against it: the same moment lines up on every board (their clocks start together)."""
+    timestamp against it: the same moment lines up on every board (their clocks start together). full: every sample
+    (trace_view)."""
     out, lo, hi = [], None, None
     for (b, c), (rec, samples, enabled, why) in zip(traces, picks):
         shift = (int(rec.ttt) - int(ref_ttt)) * TTT_NS if align == "timestamp" and rec is not None and ref_ttt is not None else 0.0
-        v = trace_view(samples, pre, shift, t_lo, t_hi, bins, yunit) if rec is not None else {"present": False}
+        v = trace_view(samples, pre, shift, t_lo, t_hi, bins, yunit, full) if rec is not None else {"present": False}
         if v["present"]:
             win = (-pre * SAMPLE_NS + shift, (rec.nsamps - pre) * SAMPLE_NS + shift)
             lo, hi = (win[0] if lo is None else min(lo, win[0])), (win[1] if hi is None else max(hi, win[1]))
