@@ -285,8 +285,9 @@ class Station:
     def _load_start_config(self) -> None:
         """The file of the setting "testdaq.conf loaded at start". One that cannot be loaded leaves the built-in
         defaults, and the page says why: a file that was not UTF-8 made the server fail at every start, and "~/x.conf"
-        was not loaded at all, without a word (2.1, 1.7: B1, B5)."""
-        path = os.path.expanduser(self.settings.config_file)
+        was not loaded at all, without a word (2.1, 1.7: B1, B5). A path of an older web.json that counts from the
+        working folder is taken as the full path (S4: kept so, plain Save refused it); none stays none."""
+        path = os.path.abspath(os.path.expanduser(self.settings.config_file)) if self.settings.config_file else ""
         try:
             self._use_config(path, self._read_config(path))
         except (OSError, ValueError) as err:        # a ConfigError is a ValueError
