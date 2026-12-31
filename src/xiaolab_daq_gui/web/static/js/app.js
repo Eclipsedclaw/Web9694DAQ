@@ -139,10 +139,11 @@ function connect() {
   ws.onmessage = (ev) => {
     lastMessage = Date.now();
     const msg = JSON.parse(ev.data);
-    const who = app.me && `${app.me.user}|${app.me.role}`;      // signed in as, before this message
+    const who = madeFor ?? (app.me && `${app.me.user}|${app.me.role}`);     // signed in as, before this message
     applyMessage(msg);
     if (msg.type === "hello") {
       retry = 0;
+      madeFor = null;
       setConnected(true);
       if (outdated(msg.state.version)) return;
       if (firstHello) { firstHello = false; start(); }
@@ -180,10 +181,18 @@ function resync() {
 
 // Before connecting again: may this browser still look in? (P5: with guests off, a page whose sign-in ended tried
 // for ever and never offered the sign-in.) A server that does not answer: try again later.
+let madeFor = null;     // the sign-in the page was made for, once reconnect() shows another one (reader 3, finding 3)
 async function reconnect() {
   let me;
   try { me = await get("/api/me"); } catch (err) { connect(); return; }
   if (!me.role) { location.reload(); return; }      // the page loads again and shows the sign-in
+  if (app.me && (me.user !== app.me.user || me.role !== app.me.role)) {
+    // the sign-in ended (or changed) while the page could not connect, e.g. refused as one guest page too many: the
+    // top bar showed the old name and no Sign in. It shows the new one now; the page is made for it at the next hello.
+    madeFor = madeFor ?? `${app.me.user}|${app.me.role}`;
+    app.me = me;
+    renderTop();
+  }
   liveRefused(me.live_refused, !me.user);
   connect();
 }

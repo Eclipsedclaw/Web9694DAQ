@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.156 (2026-12-31)
+
+- Top bar shows an ended sign-in: a page whose sign-in ended while it could not connect now shows it in its top bar at once, with Sign in (the senior's finding 3)
+
 ## v1.0.155 (2026-12-31)
 
 - Text export in the viewers' threads: the text export of events and its check now run in the viewers' own threads, so that many checks at once can no longer make the run's own work wait (the senior's finding 2)
