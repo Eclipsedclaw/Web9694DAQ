@@ -44,7 +44,12 @@ Some of it is not in the comments of `testdaq.conf`; it comes from `testDAQ.cpp`
   of 3990 samples, 8 µs), and one without it ignores the key. Without the key (an empty field on the page, the
   default) the file has no such line. Only whole numbers from 10 (records of 10 samples) to 32500 are taken (testDAQ
   has the same range; one built before 2026-12-31 starts at 600 or 1200 and stops on a smaller value), and the
-  **Check** warns when a limit ends every record before the end of the trigger window.
+  **Check** warns when a limit ends every record before the end of the trigger window, and says so when the records
+  end before the trigger (no pulse in them). The record lengths are calculated (2 × limit − 10 samples): on the
+  boards only 600, 1200 and 2000 were measured, and no limit below 600 was ever tried there. raw2root_new always takes
+  the first 20 samples for baseline and rms, so at limits 10-14 (records of 10-18 samples) it mixes in samples of the
+  record before (130 ADC off at 10, in a test of 2026-12-31), and its area (samples 35-100) is wrong below 56. The
+  page's own reading of the records (live and file views, the event file) is right at every limit.
 
 ## The files of a run
 
