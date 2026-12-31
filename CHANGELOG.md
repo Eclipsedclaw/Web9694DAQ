@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.125 (2026-12-31)
+
+- Text export ends after one hour: a text export still downloading after one hour now ends with a note, so the next export can start (3b, D14)
+
 ## v1.0.124 (2026-12-31)
 
 - Other sites' pages cannot read the interface: pages from other sites, or from other programs on this computer, can no longer read the server's data through your browser (3b, D17)

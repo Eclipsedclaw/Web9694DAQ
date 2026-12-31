@@ -17,7 +17,7 @@ from aiohttp.test_utils import TestClient
 
 from xiaolab_daq_gui.web import server
 from xiaolab_daq_gui.web.accounts import SESSION_IDLE_S, SESSION_MAX_S, Sessions
-from tests.test_web import CHANGE, PASSWORD, TMP, WebTestCase
+from tests.test_web import CHANGE, PASSWORD, TMP, WebTestCase, write_dat
 
 
 class PasswordChangeLimitTests(WebTestCase):
@@ -164,3 +164,31 @@ class CrossSiteTests(WebTestCase):
                          (403, "the XIAOLAB DAQ interface answers its own page only"))
         r = await self.client.get("/", headers={"Sec-Fetch-Site": "cross-site"})     # the page itself: not refused
         self.assertEqual(r.status, 200)
+
+
+class ExportTimeLimitTests(WebTestCase):
+    async def test_d14_export_time_limit(self):
+        """D14: a text export kept the one export slot as long as its download moved at all (EXPORT_STALL_S ends only
+        one that stops), so that a slow reader could keep it for hours. An export now ends after EXPORT_MAX_S in
+        all, with the line "# the export ended here: ...", and the next one can start."""
+        await self.login("view1")
+        dat = os.path.join(self.root, "data", "run00093.dat")
+        write_dat(dat, [(10010, 1000 + 100_000 * k, 0) for k in range(6)])
+        q = {"path": dat, "first": "0", "count": "6", "window": "200"}
+        info = await (await self.client.get("/api/files/events_text", params={**q, "check": "1"})).json()
+        self.assertGreater(info["events"], 1)
+        full = await (await self.client.get("/api/files/events_text", params=q)).text()
+        self.assertEqual(full.count("Event number:"), info["events"])
+        self.assertNotIn("the export ended here", full)
+        with mock.patch.object(server, "EXPORT_MAX_S", 0):         # the limit passed after the first part
+            r = await self.client.get("/api/files/events_text", params=q)
+            self.assertEqual(r.status, 200)
+            text = await r.text()
+        self.assertTrue(text.startswith("# XIAOLAB DAQ"), text[:80])
+        self.assertEqual(text.count("Event number:"), 0)
+        self.assertTrue(text.endswith("\n# the export ended here: it took longer than 0 min, the time limit of one "
+                                      "export (ask for fewer events at a time)\n"), text[-200:])
+        self.assertFalse(self.client.app["export_lock"].locked())
+        r = await self.client.get("/api/files/events_text", params=q)                  # the slot is free again
+        self.assertEqual(r.status, 200)
+        self.assertEqual(await r.text(), full)
