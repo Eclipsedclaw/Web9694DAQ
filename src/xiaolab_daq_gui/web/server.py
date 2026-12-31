@@ -36,6 +36,9 @@ COOKIE = "xiaolab_session"
 LOCAL_NAMES = {"localhost", "127.0.0.1", "::1"}
 OPEN_PATHS = {"/api/me", "/api/login"}          # reachable when guests are off and nobody is signed in
 EXPORT_STALL_S = 30             # a text export whose download does not move this long is ended
+EXPORT_MAX_S = 3600             # and one that takes longer than this in all, so that a slow reader does not keep the one
+                                # export slot for hours (D14); the largest export (EXPORT_MAX_SAMPLES, at most 6 bytes
+                                # each: 120 MB) reaches it only below 33 kB/s, far slower than an ssh tunnel carries
 LOGIN_WAIT_MAX_S = 30           # a wrong password: the next try of that name waits 0.5 s, 1 s, 2 s, ... up to this
 LOGIN_CHECKS = 2                # password checks at once (scrypt: 16 MB and 50 ms each)
 LOGIN_NAMES_KEPT = 5000         # names with failed tries remembered at most
@@ -49,6 +52,10 @@ SECURITY_HEADERS = {
 ERRORS = [(PermissionError, 403), (FileNotFoundError, 404), (RunError, 409), (ConvertError, 409),
           (ConfigError, 400), (AccountError, 400), (ToolError, 400), (StreamError, 400), (RootFormatError, 400),
           (ValueError, 400), (OSError, 500)]
+
+
+class ExportTooLong(Exception):
+    """A text export that took longer than EXPORT_MAX_S (D14)."""
 
 
 def fail(status: int, message: str) -> web.Response:
@@ -848,21 +855,30 @@ async def files_events_text(request):
                                                    "Content-Disposition": f'attachment; filename="{export.name}"'})
             await response.prepare(request)
             chunks = export.chunks()
+            deadline, sent = time.monotonic() + EXPORT_MAX_S, False
             try:
                 while True:
                     text = await asyncio.to_thread(next, chunks, None)
                     if text is None:
                         break
+                    if sent and time.monotonic() > deadline:      # a slow reader: the slot is free again (D14)
+                        raise ExportTooLong(f"it took longer than {EXPORT_MAX_S / 60:g} min, the time limit of one "
+                                            "export (ask for fewer events at a time)")
                     # a download that does not move for EXPORT_STALL_S (a paused browser, a stalled tunnel) is ended,
                     # so that it does not keep the export for itself (A8: every other export got 409 meanwhile)
                     await asyncio.wait_for(response.write(text.encode("utf-8")), EXPORT_STALL_S)
+                    sent = True
                 await response.write_eof()
             except asyncio.TimeoutError:            # the client stopped reading: the connection is ended
                 if request.transport is not None:
                     request.transport.close()
-            except (ConnectionResetError, StreamError, RootFormatError, OSError) as err:   # sent in part: end it there
-                try:
-                    await response.write(f"\n# the export ended here: {err}\n".encode("utf-8"))
+            except (ConnectionResetError, StreamError, RootFormatError, OSError, ExportTooLong) as err:
+                try:                                # sent in part: end it there (in EXPORT_STALL_S at most, D14)
+                    await asyncio.wait_for(response.write(f"\n# the export ended here: {err}\n".encode("utf-8")),
+                                           EXPORT_STALL_S)
+                except asyncio.TimeoutError:
+                    if request.transport is not None:
+                        request.transport.close()
                 except (ConnectionResetError, RuntimeError, OSError):
                     pass
             return response
