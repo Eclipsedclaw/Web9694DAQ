@@ -859,7 +859,9 @@ class RunManager:
         deletes its parts, and skips some when it falls behind); the live view read every data file of the run to its
         end, and none is missing or was not followed (its "data file" line not recognised, A4). The channels' lines
         (rate x evtTime_max, 6 digits each) must show the loss too, beyond their rounding, so that a total that counts
-        otherwise never fails a run. In a thread: it looks at the files."""
+        otherwise never fails a run. A data file the live view found damaged is named as the reason: it stopped reading
+        there, so the waveforms after the damage were not counted, not shown to be unwritten (S6). In a thread: it looks
+        at the files."""
         if a.display_dir or state.phase != "finished" or state.run_time is None or not a.complete:
             return ""
         if not all(os.path.isfile(p) for p in state.data_files):
@@ -875,6 +877,10 @@ class RunManager:
         per_channel = sum(rate * tmax for rate, _, _ in state.channel_rates.values() if math.isfinite(rate))
         if counted <= n or per_channel - n < 1 + 2e-5 * per_channel:
             return ""
+        damaged = next((f for f in a.followers if f.damaged), None)
+        if damaged is not None:             # (S6) it said "a full disk?" (_read_share counts such a file as read)
+            return (f"{os.path.basename(damaged.path)} is damaged ({damaged.damaged}): testDAQ counted {counted} "
+                    f"waveforms, the live view could read {n} of them")
         return (f"testDAQ counted {counted} waveforms, the data files hold {n}: {counted - n} were not written "
                 "(a full disk? testDAQ does not check its writes)")
 

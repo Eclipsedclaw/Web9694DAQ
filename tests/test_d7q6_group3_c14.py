@@ -21,8 +21,12 @@ from types import SimpleNamespace
 from unittest import mock
 
 from xiaolab_daq_gui.core.daqconfig import save_config
+from xiaolab_daq_gui.core.livestats import LiveStats
+from xiaolab_daq_gui.core.rawstream import RawFollower
+from xiaolab_daq_gui.core.testdaq_output import OutputParser
 from xiaolab_daq_gui.web import runs as runs_module
 from xiaolab_daq_gui.web import wrapper as wrapper_module
+from xiaolab_daq_gui.web.station import default_config
 from tests.test_d7q6_group3_run import TMP, station
 from tests.test_web import write_dat
 
@@ -208,6 +212,34 @@ class ServerSideTests(unittest.TestCase):
         for f in a.followers:
             f.close()
         a.log_file.close()
+
+
+# ---- S6 ----
+class DamagedFileReasonTests(unittest.TestCase):
+    """S6 (the senior): a run with a damaged data file failed with the reason "... were not written (a full disk?)":
+    _read_share counts such a file as read, so testDAQ's count was compared with what the live view could read before
+    the damage. That such a run fails is right; the reason now names the damaged file."""
+
+    def test_reason_names_the_file(self):
+        d = folder("s6")
+        dat = os.path.join(d, "run00007_file0000_20261230_120000.dat")
+        write_dat(dat, [(10010 + k % 2, 1000 * k, 0) for k in range(6)])
+        with open(dat, "ab") as f:
+            f.write(b"\0" * 128)                # four records testDAQ wrote, damaged
+        cfg = default_config()
+        a = runs_module.Active(d, cfg, [], time.time(), "t", True, 0, OutputParser(cfg), LiveStats(cfg))
+        a.followers = [RawFollower(dat, with_samples="newest")]
+        for _, rec in runs_module.RunManager._poll_followers(a):
+            a.stats.add(rec)
+        a.followers[0].close()
+        a.bytes_read, a.bytes_in_files, a.complete = runs_module.RunManager._read_share(a)
+        for line in [f"data file {dat}", "t 3 s  bandwidth 0.01 MB/s  nEvtTot 10", "closing file ",
+                     "daq run time 3 evtTime_max 2.5 sec "] + [f"ch {chid} rate 2 Hz  tmax 2.5 tbusy 0 sec "
+                                                               for chid in (10010, 10011)]:
+            a.parser.feed(line)
+        self.assertEqual(runs_module.RunManager._missing_waveforms(a, a.parser.finish(0)),
+                         f"{os.path.basename(dat)} is damaged (bad record header 0x00000000 at byte 192): testDAQ "
+                         "counted 10 waveforms, the live view could read 6 of them")
 
 
 if __name__ == "__main__":
