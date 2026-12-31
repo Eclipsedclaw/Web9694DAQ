@@ -62,11 +62,16 @@ def _whole(value, where: str) -> int:
     """A setting's value as a whole number: an int, or a float or text that is one (true, 3.7, "x" are not)."""
     if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         raise ConfigError(f"{where} must be a whole number")
-    try:
-        number = float(value)
-    except ValueError:
-        raise ConfigError(f"{where} must be a whole number, not {str(value)[:20]!r}") from None
-    if not math.isfinite(number) or number != int(number) or abs(number) > 2 ** 62:
+    if isinstance(value, int):          # not through float(): an int too large for one (9**400) raised OverflowError,
+        number = value                  # a bare 500 on a configuration edit (O2; as server.whole)
+    else:
+        try:
+            number = float(value)
+        except ValueError:
+            raise ConfigError(f"{where} must be a whole number, not {str(value)[:20]!r}") from None
+        if not math.isfinite(number) or number != int(number):
+            raise ConfigError(f"{where} must be a whole number, not {str(value)[:20]}")
+    if abs(number) > 2 ** 62:
         raise ConfigError(f"{where} must be a whole number, not {str(value)[:20]}")
     return int(number)
 

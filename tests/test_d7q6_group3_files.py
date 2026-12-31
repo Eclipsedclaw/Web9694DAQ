@@ -130,3 +130,20 @@ class OverflowTests(WebTestCase):
         s = load_settings(Path(path))                    # what the server's start reads: the defaults, as for the
         self.assertEqual((s.refresh_ms, s.finish_read_s, s.event_window_ns, s.guests, s.runs_dir),   # other bad values
                          (500, 10, 1_000_000, True, "/x/runs"))
+
+    async def test_o2_configuration_number_too_large_for_a_float(self):
+        """O2: the same number in a configuration edit (daqruntime, a threshold) gave a bare 500."""
+        await self.login("oper1")
+        for change in (lambda c: c["global"].update(daqruntime=9 ** 400),
+                       lambda c: c["boards"][0]["thresholds"].__setitem__(0, -9 ** 400)):
+            c = await (await self.client.get("/api/config")).json()
+            change(c["config"])
+            r = await self.client.put("/api/config", json={"config": c["config"], "base": c["version"]},
+                                      headers=CHANGE)
+            self.assertEqual(r.status, 400, await r.text())
+            self.assertIn("must be a whole number", (await r.json())["error"])
+        c = await (await self.client.get("/api/config")).json()       # a number that fits is taken as before
+        c["config"]["global"]["daqruntime"] = 77
+        r = await self.client.put("/api/config", json={"config": c["config"], "base": c["version"]}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertEqual(self.station.cfg.global_config.daqruntime, 77)

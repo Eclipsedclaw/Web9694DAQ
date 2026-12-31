@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.131 (2026-12-31)
+
+- Huge numbers in a configuration give a 400: the same number in a configuration edit is a clear 400 instead of a server error (O2)
+
 ## v1.0.130 (2026-12-31)
 
 - Huge numbers in Settings give a clear 400: a number like 9**400 on the Settings page is a clear 400; in web.json it falls back to the default and the server still starts (O1)
