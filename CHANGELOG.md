@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.145 (2026-12-31)
+
+- Sign-in waits 40 s for its answer: after many wrong passwords in a row, the page now says "wrong password" instead of "the server did not answer in time" (the senior's n1)
+
 ## v1.0.144 (2026-12-31)
 
 - Live plots keep their own 2 threads: the live plots now have their own 2 threads, so people opening big data files on the Tools page can no longer stop them (the senior's D8-3)

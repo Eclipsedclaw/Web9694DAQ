@@ -13,6 +13,11 @@ export class ApiError extends Error {
 export const TIME_OUT_MS = 30000;
 export const SLOW_MS = 180000;
 const SLOW = ["/api/files/", "/api/live/combined", "/api/browse"];
+// the server answers a wrong password when the next try of the name is allowed, up to 30 s later (LOGIN_WAIT_MAX_S):
+// the sign-in and the password change wait longer, so that the page says "wrong password", not "the server did not
+// answer in time" (n1: both waited 30 s)
+export const PASSWORD_MS = 40000;
+const PASSWORD = ["/api/login", "/api/password"];
 const KEEPALIVE_MOST = 60000;        // the browser sends at most 64 KiB of requests after the page has gone
 
 // timeout: ms to wait for the answer; keepalive: the request still goes when the page is closed or loaded again
@@ -32,7 +37,7 @@ export async function api(path, { method = "GET", body, query, timeout, keepaliv
     opts.body = JSON.stringify(body);
   }
   if (keepalive && (!opts.body || opts.body.length < KEEPALIVE_MOST)) opts.keepalive = true;
-  const wait = timeout ?? (SLOW.some((p) => path.startsWith(p)) ? SLOW_MS : TIME_OUT_MS);
+  const wait = timeout ?? (SLOW.some((p) => path.startsWith(p)) ? SLOW_MS : PASSWORD.includes(path) ? PASSWORD_MS : TIME_OUT_MS);
   const timer = setTimeout(() => stop.abort(), wait);
   let res, text;
   try {
