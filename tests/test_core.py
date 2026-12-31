@@ -145,7 +145,7 @@ class ConfigTests(unittest.TestCase):
 
 class RecordLimitTests(unittest.TestCase):
     """pulse_lim, a board's record limit (card D5Q7): optional, kept in its board's group only, a whole number from
-    1200 to 32500; a file without it is saved exactly as before."""
+    600 to 32500 (1200 before card D8Q4); a file without it is saved exactly as before."""
 
     def setUp(self):
         os.makedirs(TMP, exist_ok=True)
@@ -194,19 +194,39 @@ class RecordLimitTests(unittest.TestCase):
 
     def test_refused_values(self):
         """Out of range, a decimal, text or true are refused with the place (testDAQ would stop at the first two and
-        pass over the others without a word, so the board would keep 32500); 1200, 32500 and hex are taken."""
-        for value in ("1199", "32501", "0", "-2000", "2000.0", "2e3", '"abc"', '"2000"', "true", "abc"):
+        pass over the others without a word, so the board would keep 32500); 600, 32500 and hex are taken."""
+        for value in ("599", "32501", "0", "-2000", "2000.0", "2e3", '"abc"', '"2000"', "true", "abc"):
             with self.subTest(value=value):
                 with self.assertRaises(ConfigError) as caught:
                     config_from_text(lab_conf_with_pulse_lim(value))
                 if value != "abc":                      # not libconfig at all: the parser names the line
                     self.assertIn("board 8.pulse_lim", str(caught.exception))
-        for value, number in (("1200", 1200), ("32500", 32500), ("0x7D0", 2000)):
+        for value, number in (("600", 600), ("32500", 32500), ("0x7D0", 2000)):
             self.assertEqual(config_from_text(lab_conf_with_pulse_lim(value))[0].board_by_id(8).pulse_lim, number)
         cfg = config_from_text(lab_conf_with_pulse_lim("2000"))[0]
         self.assertFalse([p for p in check_config(cfg, check_paths=False) if "pulse_lim" in p.where])
-        cfg.board_by_id(8).pulse_lim = 1199                     # set by the program: the check stops the run
+        cfg.board_by_id(8).pulse_lim = 599                      # set by the program: the check stops the run
         self.assertIn("board 8.pulse_lim", {p.where for p in check_config(cfg, check_paths=False) if p.level == "error"})
+
+    def test_from_600(self):
+        """The user's card D8Q4 (2026-12-31): the range starts at 600 pairs of samples (records of 1190 samples, 2.38
+        µs; it was 1200). 600 is read, passes the Check and is saved in its board's group; 599 is refused with the new
+        range, by the file reader and by the Check."""
+        cfg = config_from_text(lab_conf_with_pulse_lim("600"))[0]
+        self.assertEqual(cfg.board_by_id(8).pulse_lim, 600)
+        self.assertEqual([p for p in check_config(cfg, check_paths=False) if "pulse_lim" in p.where], [])
+        path = os.path.join(self.root, "saved.conf")
+        save_config(cfg, path)
+        line = "    " + "pulse_lim=600;".ljust(34) + "# record limit, pairs of samples; library default 32500"
+        self.assertEqual(pulse_lim_lines(self.read(path)), ({**{n: [] for n in range(1, 8)}, 8: [line]}, 0))
+        with self.assertRaises(ConfigError) as caught:
+            config_from_text(lab_conf_with_pulse_lim("599"))
+        self.assertIn("board 8.pulse_lim is outside [600, 32500] (the record limit in pairs of samples; leave it out "
+                      "for the board library's 32500)", str(caught.exception))
+        cfg.board_by_id(8).pulse_lim = 599
+        self.assertEqual([(p.level, p.message) for p in check_config(cfg, check_paths=False)
+                          if p.where == "board 8.pulse_lim"],
+                         [("error", "pulse_lim = 599 is outside [600, 32500] (testDAQ stops)")])
 
 
 class RunFolderTests(unittest.TestCase):

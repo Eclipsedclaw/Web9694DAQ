@@ -42,7 +42,7 @@ Some of it is not in the comments of `testdaq.conf`; it comes from `testDAQ.cpp`
 - **The record limit** (`pulse_lim` in a board's group, optional, card D5Q7). The board library writes 32500 (pairs of
   samples) into every board; a testDAQ that knows `pulse_lim` writes the board's own value instead (2000 gave records
   of 3990 samples, 8 µs), and one without it ignores the key. Without the key (an empty field on the page, the
-  default) the file has no such line. Only whole numbers from 1200 to 32500 are taken.
+  default) the file has no such line. Only whole numbers from 600 (records of 1190 samples) to 32500 are taken.
 
 ## The files of a run
 

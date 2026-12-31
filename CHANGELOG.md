@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.148 (2026-12-31)
+
+- Record limit pulse_lim from 600 (card D8Q4): the page now accepts a record limit (pulse_lim) from 600 instead of 1200, so the LYSO board can end its records at 1190 samples (2.38 us); it needs the testDAQ that takes 600, installed first (card D8Q4)
+
 ## v1.0.147 (2026-12-31)
 
 - Combined Pause no longer brings back an old event: in the Combined view, letting Pause go while the Channels view is shown now drops the kept event, so the next Pause no longer shows an old event as the one kept; a Combined view opened during Pause says it shows the newest event, taken when it was opened (the senior's E2 review)

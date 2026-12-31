@@ -1447,7 +1447,7 @@ class RecordLimitWebTests(WebTestCase):
         self.assertEqual(r.status, 200, await r.text())
         c = await (await self.client.get("/api/config")).json()
         self.assertEqual({b["brdID"]: b["pulse_lim"] for b in c["config"]["boards"]}, {**dict.fromkeys(range(1, 8)), 8: 2000})
-        self.assertEqual((c["pulse_lim_spec"]["lo"], c["pulse_lim_spec"]["hi"]), (1200, 32500))
+        self.assertEqual((c["pulse_lim_spec"]["lo"], c["pulse_lim_spec"]["hi"]), (600, 32500))       # card D8Q4
         status, p = await self.put({"config": c["config"], "base": c["version"]})       # as the page sends it back
         self.assertEqual(status, 200, p)
         r = await self.client.post("/api/config/save", json={}, headers=CHANGE)
@@ -1455,7 +1455,7 @@ class RecordLimitWebTests(WebTestCase):
         found, outside, inside = self.lines(conf)
         self.assertEqual((found, outside), ({8: 1}, 0))
         self.assertRegex(inside[8][0], r"^\s*pulse_lim=2000;")
-        for bad in (1199, 32501, 2000.0, 2000.5, "abc", "2000", True, [2000]):
+        for bad in (599, 32501, 2000.0, 2000.5, "abc", "2000", True, [2000]):
             mine = json.loads(json.dumps(p["config"]))
             mine["boards"][7]["pulse_lim"] = bad
             status, body = await self.put({"config": mine})
