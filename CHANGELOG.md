@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.133 (2026-12-31)
+
+- Server logs never written through a link: conversion and build logs are never written through a link (the job stops and says why), and the folders the server makes for itself are not group-writable (3b, D2)
+
 ## v1.0.132 (2026-12-31)
 
 - web.json readable only by the service: web.json is now readable by the service account only, and the group can no longer write its folder; set at the next Settings Save (3b, B6)

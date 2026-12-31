@@ -158,6 +158,20 @@ def save_settings(settings: ServerSettings, path: Path | None = None) -> None:
     write_atomic(path, json.dumps(asdict(settings), indent=2) + "\n", private=True, keep_folder=True)
 
 
+def own_folders(path: str, exist_ok: bool = True) -> None:
+    """os.makedirs for the server's own work folders (a run's folder, the users' folders in the save folder): a folder
+    made here has no group or other write, whatever the umask (D2: under UMask 0002 a group member could put a link
+    into them, which the service account then wrote through); a folder that exists keeps its mode."""
+    head = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(head):
+        own_folders(head)
+    try:
+        os.mkdir(path, 0o755)
+    except FileExistsError:
+        if not exist_ok or not os.path.isdir(path):
+            raise
+
+
 def write_atomic(path: Path | str, text: str, private: bool = True, keep_folder: bool = False) -> None:
     """Write a whole file at once (a reader sees the old or the new one); private: only its owner may read (and its
     folder is made 0700, unless keep_folder: the caller has seen to the folder)."""

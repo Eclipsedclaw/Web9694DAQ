@@ -18,6 +18,7 @@ Neither is asked for or begins unless its disk has room for its file and a margi
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import re
@@ -30,7 +31,7 @@ import time
 from collections import deque
 
 from xiaolab_daq_gui.core.daqconfig import data_folders
-from xiaolab_daq_gui.web.settings import PROJECT, write_atomic
+from xiaolab_daq_gui.web.settings import PROJECT, own_folders, write_atomic
 
 PROGRESS = re.compile(r"processed\s+([0-9.]+)\s*%")
 CHECK = re.compile(r"check: (\d+) waveforms in the \.dat file, (\d+) in the ROOT file")
@@ -123,6 +124,27 @@ def own_file(path: str, ident: tuple[int, int] | None = None) -> bool:
     return stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and (ident is None or (st.st_dev, st.st_ino) == ident)
 
 
+def open_log(path: str):
+    """A log of the server's in a work folder (raw2root.log, eventbuild.log) opened to append, never through a link
+    (D2: under UMask 0002 a group member could put a link there, and the service account appended through it to a
+    file of its own); a new one gets the mode it had (0666 less the umask). None, and the file is left as it is, when
+    a link or anything but a regular file is there (a named pipe: opened without waiting for a reader)."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o666)
+    except OSError as err:
+        if err.errno in (errno.ELOOP, errno.ENXIO, errno.EISDIR):   # a link; a named pipe no one reads; a folder
+            return None
+        raise
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        return None
+    os.set_blocking(fd, True)
+    return os.fdopen(fd, "a", encoding="utf-8")
+
+
+NOT_THROUGH = "{path} is a link or not a plain file: the server never writes through one, so this job did not run"
+
+
 class ConvertError(ValueError):
     """A file that cannot be added to the queue (the message says why)."""
 
@@ -186,7 +208,7 @@ class RootConverter:
         why = no_room(dat, out)             # (1.13)
         if why:
             raise ConvertError(why)
-        os.makedirs(workdir, exist_ok=True)
+        own_folders(workdir)
         self.add_builds([dat], workdir, window_ns, config, by=by)
         return out
 
@@ -215,7 +237,7 @@ class RootConverter:
         why = no_room(dat, root)            # (1.13)
         if why:
             raise ConvertError(why)
-        os.makedirs(workdir, exist_ok=True)
+        own_folders(workdir)
         self.add([dat], workdir, program, by=by)
 
     def cancel(self) -> None:
@@ -300,8 +322,15 @@ class RootConverter:
         if os.path.lexists(root):
             self._record(job, root, "exists", -1, -1, "a ROOT file of this name exists already")
             return
-        os.makedirs(workdir, exist_ok=True)
-        log = open(os.path.join(workdir, "raw2root.log"), "a", encoding="utf-8")
+        own_folders(workdir)
+        log = open_log(os.path.join(workdir, "raw2root.log"))
+        info = os.path.join(workdir, "info.txt")                # raw2root_new writes it where it runs
+        if log is None or os.path.lexists(info) and not own_file(info):     # a link put there: not written through (D2)
+            self._record(job, "", "failed", -1, -1, NOT_THROUGH.format(
+                path=os.path.join(workdir, "raw2root.log") if log is None else info), log)
+            if log is not None:
+                log.close()
+            return
         why = no_room(dat, root)            # again when it begins, after a run too: other files took room meanwhile
         if why:                             # (1.13, D5)
             self._record(job, "", "failed", -1, -1, why, log)
@@ -325,7 +354,6 @@ class RootConverter:
             if shutil.which("nice"):
                 cmd = ["nice", "-n", "19"] + cmd
             code, output = await self._run(cmd, workdir, log, progress=True)
-            info = os.path.join(workdir, "info.txt")            # raw2root_new writes it where it runs
             if os.path.exists(info):
                 os.replace(info, os.path.join(workdir, os.path.basename(root)[:-5] + ".info.txt"))
             if self._cancelled:
@@ -372,8 +400,11 @@ class RootConverter:
         if os.path.lexists(out):
             self._record(job, out, "exists", -1, -1, "an events file of this name exists already")
             return
-        os.makedirs(workdir, exist_ok=True)
-        log = open(os.path.join(workdir, "eventbuild.log"), "a", encoding="utf-8")
+        own_folders(workdir)
+        log = open_log(os.path.join(workdir, "eventbuild.log"))
+        if log is None:                     # a link put there: not written through (D2)
+            self._record(job, "", "failed", -1, -1, NOT_THROUGH.format(path=os.path.join(workdir, "eventbuild.log")))
+            return
         why = no_room(dat, out)             # (1.13, D5), as a conversion
         if why:
             self._record(job, "", "failed", -1, -1, why, log)

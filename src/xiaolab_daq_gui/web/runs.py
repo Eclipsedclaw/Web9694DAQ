@@ -54,7 +54,7 @@ from xiaolab_daq_gui.core.system import disk_free, running_programs
 from xiaolab_daq_gui.core.testdaq_output import OutputParser, is_error_line
 from xiaolab_daq_gui.web.files import (TTT_NS, channel_view, combined_view, reference_lines, sample_histogram, side_conf,
                                       spectrum_db, stats_view)
-from xiaolab_daq_gui.web.settings import PROJECT, write_atomic
+from xiaolab_daq_gui.web.settings import PROJECT, own_folders, write_atomic
 
 KILL_AFTER_S = 15           # Kill is offered when testDAQ has not ended this long after Stop
 OVERDUE_STOP_S = 120        # testDAQ still running this long after its run time (it hangs): the server sends Stop ...
@@ -397,7 +397,7 @@ class RunManager:
         run_dir, n = base, 1
         while os.path.exists(run_dir):
             run_dir, n = f"{base}_{n}", n + 1
-        os.makedirs(run_dir)
+        own_folders(run_dir, exist_ok=False)    # the run's own folder, its logs in it: no group write (D2)
         made, proc = [], None       # the folders this start makes: gone again if it fails before testDAQ runs (C16)
         try:
             display_dir, run_number = "", None
