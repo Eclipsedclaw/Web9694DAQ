@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.138 (2026-12-31)
+
+- Stopped sequence keeps its last run's end (review): a sequence stopped "after this run" now shows how that run ended even if it ended while the web server was restarting (the senior's S9)
+
 ## v1.0.137 (2026-12-31)
 
 - Huge whole number in a sequence is a 400 (review): a sequence asked with an absurdly large number now gets a clear refusal instead of a server error (O3)
