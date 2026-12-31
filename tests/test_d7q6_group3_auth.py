@@ -191,7 +191,7 @@ class CrossSiteTests(WebTestCase):
         own = str(self.client.make_url("/").origin())
         for headers, status in (({"Sec-Fetch-Site": "cross-site"}, 403), ({"Sec-Fetch-Site": "same-site"}, 403),
                                 ({"Origin": "http://evil.example"}, 403), ({"Origin": "http://localhost:8790"}, 403),
-                                ({"Origin": "null"}, 403),
+                                ({"Origin": "null"}, 403), ({"Origin": "http://[::1"}, 403),    # reader 3: was 500
                                 ({"Sec-Fetch-Site": "same-origin"}, 200), ({"Sec-Fetch-Site": "none"}, 200),
                                 ({"Sec-Fetch-Site": "same-origin", "Origin": own}, 200), ({}, 200)):
             for method in ("GET", "HEAD"):
