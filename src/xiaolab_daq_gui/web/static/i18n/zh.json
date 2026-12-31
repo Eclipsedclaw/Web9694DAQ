@@ -524,6 +524,7 @@
  "external trigger (LED)": "外部触发（LED）",
  "external trigger (physics)": "外部触发（物理）",
  "failed": "失败",
+ "failed own password change": "修改自己的密码失败",
  "failed sign-in": "登录失败",
  "finished": "已完成",
  "firmware date": "固件日期",
