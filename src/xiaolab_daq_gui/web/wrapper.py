@@ -11,7 +11,8 @@ that starts later finds the run through these two files.
 A run without the .dat file also gets --state-dir S --display-dir D: testDAQ writes its parts into D, the server's
 own folder for them, and the server deletes each part once read. While no server runs (none holds S's server.lock,
 which a server holds from its start to its stop) nobody would, and the state disk filled (C14): every CHECK_S this
-then deletes the parts testDAQ has finished in D, holding that lock meanwhile (a server that starts waits for it).
+then deletes the parts testDAQ has finished in D, holding that lock for one part at a time and leaving it free GAP_S
+between two (a server that starts waits for it and gets it).
 """
 
 from __future__ import annotations
@@ -25,11 +26,13 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 
 DISPLAY_FOLDER = "display_only"     # in the state folder: the parts of the runs without the .dat file
 LOCK_FILE = "server.lock"           # in the state folder, locked by the server that uses it: one server per state folder
 PART = re.compile(r"run(\d{5,})_file(\d{4,})_\d{8}_\d{6}\.dat")    # testDAQ's parts (testDAQ.cpp openFile)
 CHECK_S = 5.0                       # how often the parts are looked at, while testDAQ runs
+GAP_S = 0.3                         # the lock free at least this long between two parts deleted
 
 
 def write(path: str, text: str) -> None:
@@ -59,25 +62,28 @@ def finished_parts(folder: str) -> list[str]:
 
 
 def drop_finished_parts(state_dir: str, folder: str) -> list[str]:
-    """(C14) Only while no server runs (the server's lock is free; it is held meanwhile): deletes the parts testDAQ
-    has finished in folder, if that is a folder of the server's own (own_display_dir). Returns the names deleted. A
-    server that runs reads the parts and deletes them itself; a part gone already is no error."""
+    """(C14) Only while no server runs (the server's lock is free): deletes the parts testDAQ has finished in folder,
+    if that is a folder of the server's own (own_display_dir), each while it holds the lock, which is free GAP_S
+    between two. Returns the names deleted. A server that runs reads the parts and deletes them itself; a part gone
+    already is no error."""
     if not own_display_dir(state_dir, folder):
         return []
-    fd = os.open(os.path.join(state_dir, LOCK_FILE), os.O_RDWR)
-    try:
+    gone = []
+    for i, path in enumerate(finished_parts(folder)):
+        if i:                           # the lock free between two parts, so that a server that starts gets it (reader
+            time.sleep(GAP_S)           # 3, finding 1: held for all parts, 7.6 s for 68 small ones on a busy disk)
+        fd = os.open(os.path.join(state_dir, LOCK_FILE), os.O_RDWR)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:         # a server runs
-            return []
-        gone = []
-        for path in finished_parts(folder):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:     # a server runs (or has started meanwhile): it deletes the rest itself
+                break
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(path)
                 gone.append(os.path.basename(path))
-        return gone
-    finally:
-        os.close(fd)                    # and the lock with it
+        finally:
+            os.close(fd)                # and the lock with it
+    return gone
 
 
 def watch_parts(state_dir: str, folder: str, done: threading.Event) -> None:

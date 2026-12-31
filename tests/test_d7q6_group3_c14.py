@@ -17,8 +17,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -28,6 +30,7 @@ from xiaolab_daq_gui.core.rawstream import RawFollower
 from xiaolab_daq_gui.core.testdaq_output import OutputParser
 from xiaolab_daq_gui.web import runs as runs_module
 from xiaolab_daq_gui.web import sequence as sequence_module
+from xiaolab_daq_gui.web import station as station_module
 from xiaolab_daq_gui.web import wrapper as wrapper_module
 from xiaolab_daq_gui.web.station import default_config
 from tests.test_d7q6_group3_run import TMP, station
@@ -332,3 +335,69 @@ class StoppedSequenceRestartTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---- reader 3, finding 1 (the senior's review, 2026-12-31) ----
+class PartsLockHeldShortTests(unittest.TestCase):
+    """The wrapper held the server's lock while it deleted all finished parts of one look (7.6 s for 68 small parts on
+    a busy disk); a server that started meanwhile waited 4 s, gave up and named the pid in server.lock: the dead
+    server's. Now one part per hold, the lock free at least 0.3 s between two, and the pid named only if it lives."""
+
+    def setUp(self):
+        self.root = folder(self.id().rsplit(".", 1)[-1])
+        self.state = os.path.join(self.root, "state")
+        self.parts = os.path.join(self.state, "display_only", "20261231_150000")
+        os.makedirs(self.parts)
+        self.lock = os.path.join(self.state, "server.lock")
+        with server_lock(self.state):           # a server ran here once: its lock file is there
+            pass
+
+    def lock_now(self):
+        """'held' or 'free': the server's lock, as a server that starts finds it."""
+        fd = os.open(self.lock, os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return "free"
+        except BlockingIOError:
+            return "held"
+        finally:
+            os.close(fd)
+
+    def test_one_part_per_hold(self):
+        """4 parts, 3 finished: each deleted while the lock is held, the lock free 0.15 s after each, and at least
+        0.3 s between two deletions."""
+        names = [part(k) for k in range(4)]
+        for name in names:
+            with open(os.path.join(self.parts, name), "wb") as f:
+                f.write(b"part")
+        unlink, seen, after, probes = os.unlink, [], [], []
+
+        def spy(path, *args, **kwargs):
+            if os.path.dirname(path) == self.parts:
+                seen.append((time.monotonic(), self.lock_now()))
+                probes.append(threading.Timer(0.15, lambda: after.append(self.lock_now())))
+                probes[-1].start()
+            return unlink(path, *args, **kwargs)
+        with mock.patch.object(wrapper_module.os, "unlink", spy):
+            gone = wrapper_module.drop_finished_parts(self.state, self.parts)
+        for probe in probes:
+            probe.join()
+        self.assertEqual(gone, names[:3])
+        self.assertEqual([lock for _, lock in seen], ["held"] * 3)
+        self.assertEqual(after, ["free"] * 3)
+        self.assertTrue(all(b - a >= 0.3 for (a, _), (b, _) in zip(seen, seen[1:])), seen)
+
+    def test_pid_named_only_if_it_lives(self):
+        """A server that cannot get the lock names the pid in server.lock only if that process lives: 999999999 is
+        above any pid Linux gives, this test's own pid lives."""
+        self.addCleanup(setattr, station_module, "LOCK_WAIT_S", station_module.LOCK_WAIT_S)
+        station_module.LOCK_WAIT_S = 0.3
+        for pid, named in (("999999999", False), (str(os.getpid()), True)):
+            with open(self.lock, "w") as f:
+                f.write(pid + "\n")
+            me = SimpleNamespace(state_dir=Path(self.state), activity=lambda *a: None, _lock_fd=None)
+            with server_lock(self.state):       # held by another (here this test, as the wrapper would)
+                with self.assertRaises(station_module.StateFolderBusy) as caught:
+                    asyncio.run(station_module.Station._lock_state(me))
+            self.assertEqual("(pid " in str(caught.exception), named, str(caught.exception))
+            self.assertEqual(f"(pid {pid})" in str(caught.exception), named)

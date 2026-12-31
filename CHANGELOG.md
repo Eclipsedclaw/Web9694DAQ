@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.154 (2026-12-31)
+
+- Server lock free between two deleted parts: while no server runs, the wrapper of a run without the .dat file deletes one finished part at a time and leaves the server's lock free 0.3 s between two, so that a server that starts gets it; a server that cannot start names the pid only if that process lives (the senior's finding 1)
+
 ## v1.0.153 (2026-12-31)
 
 - Record limit notes in the core README: the README now says that record lengths below 600 are calculated, not measured, and that raw2root_new is wrong at limits below 15 (baseline) and below 56 (area), while the page reads every limit right (the senior's review)
