@@ -225,3 +225,59 @@ class BuiltPerPartTests(unittest.TestCase):
         with open(PROJECT / "src" / "xiaolab_daq_gui" / "core" / "README.md", encoding="utf-8") as f:
             readme = f.read()
         self.assertTrue(re.search(r"\*\*Each 2 GiB part alone\*\*.*two incomplete events.*0\.5–1 %", readme))
+
+
+class PauseAcrossViewsTests(PageCase):
+    """The senior's reading of v1.0.146 (2126165): the Combined view's Pause across a switch to the Channels view."""
+
+    def test_e2_old_event_not_kept_at_the_next_pause(self):
+        """E2: Pause in Combined kept event A; while the Combined view was hidden (Channels shown), Pause off and on
+        again did not reach it, so back in Combined it showed A as "the event kept at Pause" and asked nothing. Now
+        Pause let go drops A also while the view is hidden; back in Combined the newest event is taken and said so.
+        Pause kept all along keeps A over the switch."""
+        out = self.run_page(PAUSED + r"""
+            let newest = 5000;
+            globalThis.answer = (url) => { const q = query(url); asked.push(q);
+                return reply(200, q.full ? FULL(q.ref ? Number(q.ref) : newest) : { ...SHOWN(), ref_ttt: newest }); };
+            const combo = combinedView(app, opts);
+            combo.setActive(true);
+            await sleep(100);
+            paused = true; combo.load(true);          // Pause in Combined: keeps 5000
+            await sleep(100);
+            const kept = asked.slice(-1).map((q) => [q.full, q.ref]), n1 = asked.length;
+            combo.setActive(false);                   // to Channels and back, Pause on all along: still 5000
+            combo.setActive(true);
+            await sleep(100);
+            const stay = { asked: asked.length, info: info(combo) };
+            combo.setActive(false);                   // to Channels
+            paused = false; combo.load(true);         // Pause off there: goes on live
+            await sleep(50);
+            newest = 777000;                          // minutes later
+            paused = true; combo.load(true);          // Pause again, still in Channels
+            await sleep(50);
+            const before = asked.length;
+            combo.setActive(true);                    // back to Combined
+            await sleep(100);
+            done({ kept, stayAsked: stay.asked - n1, stayInfo: stay.info.includes("paused: the event kept at Pause, every sample"),
+                   asked: asked.slice(before).map((q) => [q.full, q.ref]), info: info(combo) });
+        """, stubs={"plots.js": test_d7q8.STUBS["plots.js"]})
+        self.assertEqual((out["kept"], out["stayAsked"], out["stayInfo"], out["asked"]), ([["1", "5000"]], 0, True, [["1", None]]))
+        self.assertIn("paused: the newest event, taken when this view was opened", out["info"])
+        self.assertNotIn("the event kept at Pause", out["info"])
+        self.assertEqual(out["errors"], [])
+
+    def test_e2_combined_opened_at_pause_says_newest(self):
+        """E2: the Combined view opened while Pause is on takes the newest event at that moment; its info line said
+        "the event kept at Pause". Now it says what it is."""
+        out = self.run_page(PAUSED + r"""
+            globalThis.answer = (url) => { const q = query(url); asked.push(q); return reply(200, q.full ? FULL(q.ref ? Number(q.ref) : 9000) : SHOWN()); };
+            const combo = combinedView(app, opts);
+            paused = true; combo.load(true);          // Pause in Channels
+            await sleep(50);
+            combo.setActive(true);                    // Combined opened a minute later
+            await sleep(100);
+            done({ asked: asked.map((q) => [q.full, q.ref]), info: info(combo) });
+        """, stubs={"plots.js": test_d7q8.STUBS["plots.js"]})
+        self.assertEqual((out["asked"], out["errors"]), ([["1", None]], []))
+        self.assertIn("paused: the newest event, taken when this view was opened", out["info"])
+        self.assertNotIn("the event kept at Pause", out["info"])

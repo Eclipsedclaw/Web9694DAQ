@@ -829,6 +829,7 @@
  "Built per 2 GiB part: a trigger split over two parts gives two incomplete events (up to about 0.5–1 % of events)": "按每 2 GiB 的分段文件分别构建：分在两个分段里的一次触发会成为两个不完整的事例（最多约占事例的 0.5–1 %）",
  "paused: the event kept at Pause, every sample": "已暂停：保留暂停时的事例，含全部采样点",
  "paused: the newest event, taken again after the change": "已暂停：更改后重新取了最新的事例",
+ "paused: the newest event, taken when this view was opened": "已暂停：打开此视图时取的最新事例",
  "paused: the event shown is no longer in the server's memory; the newest one is kept": "已暂停：显示的事例已不在服务器内存中，改为保留最新的事例",
  "Pause could not keep the event ({err}): the plot goes on live": "暂停未能保留事例（{err}）：图像继续实时显示"
 }
