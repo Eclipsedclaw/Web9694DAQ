@@ -152,5 +152,20 @@ class RelativeStartFileTests(WebTestCase):
         self.assertEqual(r.status, 200, await r.text())
 
 
+class OldEventWindowTests(unittest.TestCase):
+    def test_s8_old_event_window_takes_the_limit(self):
+        """S8: since D16 the event window is at most 1,000,000 ns, but an older web.json may hold more (it took up to
+        1e9): that became the default (1000 ns) at the next start, without a word. Now it takes the limit; other
+        values as before."""
+        path = os.path.abspath(os.path.join(TMP, "s8_web.json"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.addCleanup(os.remove, path)
+        for old, now in ((1_000_001, 1_000_000), (5_000_000, 1_000_000), (10 ** 9, 1_000_000), (2000, 2000),
+                         (0, 1000), ("x", 1000)):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"event_window_ns": old}, f)
+            self.assertEqual(load_settings(path).event_window_ns, now, old)
+
+
 if __name__ == "__main__":
     unittest.main()

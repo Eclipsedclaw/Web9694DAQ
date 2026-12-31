@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.120 (2026-12-31)
+
+- Event window over 1 ms takes the limit (review): an event window above 1,000,000 ns kept by an older version becomes 1,000,000 ns at start instead of the default of 1,000 ns (the senior's S8, D16)
+
 ## v1.0.119 (2026-12-31)
 
 - Old relative start file saved by Save (review): a start configuration that an older version kept as a relative path is taken as a full path, so plain Save works on it again (the senior's S4, E16)
