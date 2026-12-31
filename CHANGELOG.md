@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.159 (2026-12-31)
+
+- Simulator obeys the record limit: the stand-in testDAQ of the tests now ends records after 2 x pulse_lim - 10 samples, as the boards do, so that the tests can cover short records (the senior's review)
+
 ## v1.0.158 (2026-12-31)
 
 - Clear answers in two rare cases: the converter now also names a file of another account, and an Origin header that cannot be read gets 403 instead of a server error (the senior's finding 5)

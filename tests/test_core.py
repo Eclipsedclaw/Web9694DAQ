@@ -485,6 +485,30 @@ class SimulatorTests(unittest.TestCase):
             self.assertLess(span, 1.0)          # 10 Hz for 1 s: at most 10 triggers, 0.9 s apart
             self.assertGreater(len(records), 0)
 
+    def test_record_limit(self):
+        """The senior's review (2026-12-31): the simulator obeys a board's pulse_lim as the boards do, records of
+        2 x pulse_lim - 10 samples (10 gives 10, 300 gives 590 of the window's 32042), so that the tests can cover
+        short records; it ignored the key before. The other boards keep the whole window."""
+        cfg = lab_config()
+        with tempfile.TemporaryDirectory(dir=TMP) as d:
+            cfg.global_config.rawdataFileDir, cfg.global_config.daqruntime = d, 1
+            cfg.boards[0].pulse_lim, cfg.boards[-1].pulse_lim = 300, 10
+            conf = os.path.join(d, "t.conf")
+            save_config(cfg, conf)
+            run = subprocess.run([sys.executable, "-m", "xiaolab_daq_gui.testing.fake_testdaq", "-c", conf,
+                                  "--rate", "10", "--seed", "1"], capture_output=True, text=True, timeout=60, cwd=d)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            parser = OutputParser(cfg)
+            for line in run.stdout.splitlines():
+                parser.feed(line)
+            lengths = {}
+            for r in index_file(parser.state.data_files[0]):
+                lengths.setdefault(r.brdID, set()).add(r.nsamps)
+        full = cfg.window_samples
+        self.assertEqual(lengths, {b.brdID: {min(full, 2 * b.pulse_lim - 10) if b.pulse_lim else full}
+                                   for b in cfg.boards if b.channelenable})
+        self.assertEqual((lengths[cfg.boards[0].brdID], lengths[cfg.boards[-1].brdID]), ({590}, {10}))
+
 
 class SystemTests(unittest.TestCase):
     def test_folder_writable(self):

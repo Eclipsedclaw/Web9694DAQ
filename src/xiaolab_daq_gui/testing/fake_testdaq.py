@@ -181,6 +181,9 @@ def main(argv: list[str] | None = None) -> int:
         else "single-thread reading: the boards in turn (multiThread = 0)")
 
     full = cfg.window_samples
+    # a board's record limit: like the boards, records end after 2 x pulse_lim - 10 samples (measured 2026-12-28), so
+    # that the tests can cover short records (the senior's review, 2026-12-31; the key was ignored here before)
+    cut = {b.brdID: 2 * b.pulse_lim - 10 for b in cfg.boards if b.pulse_lim is not None}
     channels = [(b, c, b.channel_id(c)) for b in cfg.boards for c in b.enabled_channels()]
     pedestal = {chid: 8490 + (chid * 37) % 175 for _, _, chid in channels}
     tbusy = {chid: 0 for _, _, chid in channels}
@@ -218,6 +221,7 @@ def main(argv: list[str] | None = None) -> int:
             if rng.random() < args.missing:
                 continue
             nsamps = SHORT_LENGTH if rng.random() < args.short else full
+            nsamps = min(nsamps, cut.get(b.brdID, nsamps))
             if was_short[chid]:
                 tbusy[chid] += int(rng.integers(2.4e8, 2.6e8))   # busy after a cut waveform, as in run00001
             was_short[chid] = nsamps < full
