@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.135 (2026-12-31)
+
+- Damaged data file named as the reason (review): a run that fails because a data file is damaged now names that file instead of suggesting a full disk (the senior's S6)
+
 ## v1.0.134 (2026-12-31)
 
 - Display-only parts deleted while no server runs: when a run is shown live only (no .dat file) and the web server is not running, the program now deletes its own finished temporary parts itself, so the disk no longer fills up (C14)
