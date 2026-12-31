@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.151 (2026-12-31)
+
+- MIT license: the project is now under the MIT license (file LICENSE), and the README says so
+
 ## v1.0.150 (2026-12-31)
 
 - Record limit pulse_lim from 10: the page now accepts a record limit (pulse_lim) from 10 to 32500 pairs of samples (it was 600), to keep other uses open (the runs keep 600); it needs the testDAQ that takes 10 (950aca4e), installed first; the Check still warns when a limit ends every record inside the trigger window
