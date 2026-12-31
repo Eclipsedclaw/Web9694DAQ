@@ -81,3 +81,8 @@ The file formats and the trigger settings: [src/xiaolab_daq_gui/core/README.md](
 | A button or change is not there after an update | The page loads again by itself when the server is back; if the top bar shows two versions (*v1.0.20 → v1.0.21*), press Ctrl+Shift+R |
 
 More: [installing](INSTALL.md) · [the page and the server](src/xiaolab_daq_gui/web/README.md) · [the data and the configuration](src/xiaolab_daq_gui/core/README.md) · [tests](tests/README.md) · [what changed](CHANGELOG.md)
+
+## License
+
+[MIT](LICENSE): anyone may use, change and share this software, as long as the copyright notice stays with it; it
+comes without any warranty.
