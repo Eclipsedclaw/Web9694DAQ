@@ -9,7 +9,8 @@
 import { get } from "./api.js";
 import { T, t } from "./i18n.js";
 import { channelPicker } from "./chanpick.js";
-import { fmtTime } from "./plots.js";
+import { envelope } from "./dsp.js";
+import { MV_PER_ADC, fmtTime } from "./plots.js";
 import { clear, fail, fmtInt, fmtNum, h, icon, runCards, segmented, setText, store, toast } from "./ui.js";
 
 export const MAX_TRACES = 16;
@@ -45,8 +46,8 @@ function colorOf(i) { return PALETTE[i % PALETTE.length]; }
 function dashedOf(i) { return i >= PALETTE.length; }
 
 // getSource() -> {source: "live"|"file", file} (file "": after Close file, nothing to show); onFiles(paths): the
-// files the server read, for Close file
-export function combinedView(app, { getSource, onFiles }) {
+// files the server read, for Close file; isPaused(): the wave panel's Pause is on; release(): lets it go (E2)
+export function combinedView(app, { getSource, onFiles, isPaused, release }) {
   let traces = loadTraces();                       // [[brdID, ch], ...]; null: not chosen yet
   let yunit = YUNITS.some(([k]) => k === store("comb.y")) ? store("comb.y") : "mv";
   let align = store("comb.align") === "trigger" ? "trigger" : "timestamp";
@@ -64,11 +65,11 @@ export function combinedView(app, { getSource, onFiles }) {
                    icon("plus"), t("Channels…"));
   const ySeg = segmented(YUNITS.map(([k, v]) => [k, t(v)]), yunit, (v) => { yunit = v; store("comb.y", v); showYr(); load(true); }, { label: t("Y axis") });
   ySeg.title = t("mV: each channel minus its baseline (the mean of its first 20 samples), about 0.11 mV a count. ADC: the same in counts. Raw: the counts as recorded");
-  const aSeg = segmented(ALIGNS.map(([k, v]) => [k, t(v)]), align, (v) => { align = v; store("comb.align", v); zoom = null; load(true); }, { label: t("Time 0") });
+  const aSeg = segmented(ALIGNS.map(([k, v]) => [k, t(v)]), align, (v) => { align = v; store("comb.align", v); zoom = null; renew(); }, { label: t("Time 0") });
   aSeg.title = t("Each channel's trigger at time 0, or every channel placed by its trigger time tag against the first channel's: the same moment lines up (the boards' clocks start together)");
   const winInput = h("input.input.num", { type: "number", min: "4", max: String(WINDOW_MAX_NS), step: "1", value: String(windowNs), style: "width:110px", "aria-label": t("matching window (ns)"),
                                           title: t("A channel's record is shown when its trigger time tag is this close to the first channel's (ns)"),
-                                          onchange: () => { windowNs = Math.min(WINDOW_MAX_NS, Math.max(4, Math.round(Number(winInput.value) || 1000))); winInput.value = String(windowNs); store("comb.window", windowNs); load(true); } });
+                                          onchange: () => { windowNs = Math.min(WINDOW_MAX_NS, Math.max(4, Math.round(Number(winInput.value) || 1000))); winInput.value = String(windowNs); store("comb.window", windowNs); renew(); } });
   const evInput = h("input.input.num", { type: "number", min: "0", value: "0", "aria-label": t("Record"), onchange: () => setEvent(Number(evInput.value) || 0) });
   const evCount = h("span.text2.small.num");
   const evGroup = h("div.group", h("span.label", t("Record")),
@@ -143,7 +144,7 @@ export function combinedView(app, { getSource, onFiles }) {
       return h("span.comb-chip", { title: why ? `${name}: ${t(why)}` : `ch${10000 + 10 * b + c}${i === 0 ? ` · ${t("the reference")}` : ""}`, class: why ? "muted" : "" },
                swatch(i), name,
                h("button.btn-ghost.btn-icon.mini", { type: "button", "aria-label": t("Remove {name}", { name }),
-                                                      onclick: () => { traces.splice(i, 1); saveTraces(); fillAdder(); load(true); } }, "×"));
+                                                      onclick: () => { traces.splice(i, 1); saveTraces(); fillAdder(); renew(); } }, "×"));
     }) : h("span.text2.small", t("no channel yet: press Channels…")));
   }
 
@@ -179,7 +180,7 @@ export function combinedView(app, { getSource, onFiles }) {
       toast(t("At most {n} channels in the plot: hide one first", { n: MAX_TRACES }), "info");
       fillAdder();
     }
-    load(true);
+    renew();
   }
 
   // ---- the plot ----
@@ -324,6 +325,7 @@ export function combinedView(app, { getSource, onFiles }) {
 
   function show(v) {
     view = v;
+    onScreen = true;
     events = v.events || 0;
     showChips();
     const by = new Map(v.traces.map((x) => [`${x.board}:${x.ch}`, x]));
@@ -383,6 +385,7 @@ export function combinedView(app, { getSource, onFiles }) {
     if (present.length > 1) parts.push(t("trigger time tags differ by {ns}", { ns: fmtTime(v.spread_ns || 0) }));
     if (v.pre) parts.push(t("time 0 = the trigger, sample {n}", { n: fmtInt(v.pre) }));
     else parts.push(t("time counted from the first sample (the trigger's place is not known)"));
+    if (v.note) parts.push(t(v.note));                 // Pause: which event is kept (E2)
     setText(info, parts.join(" · "));
   }
 
@@ -400,6 +403,66 @@ export function combinedView(app, { getSource, onFiles }) {
     load(true);
   }
 
+  // ---- Pause (E2): the event shown is kept here with every sample, asked for once; zoom, Reset zoom and the y axis
+  // then work on this copy and ask the server nothing (its live view moves on). Match within, Time 0 or other
+  // channels need another event: the newest is kept then, and the info line says so. Pause again lets it go ----
+  let held = null, holds = 0, holdBusy = false, onScreen = false;
+  const pausedLive = () => Boolean(isPaused && isPaused()) && getSource().source === "live";
+  function wantBins() { return Math.min(1500, Math.max(200, Math.round(plotEl.clientWidth * (window.devicePixelRatio || 1) / 2))); }
+
+  // ref: the time tag of the reference record of the event to keep (none: the newest)
+  async function hold(ref, note) {
+    const my = ++holds;
+    held = null;
+    holdBusy = true;
+    const q = { traces: traces.map(([b, c]) => `${b}:${c}`).join(","), y: "raw", align, window: windowNs, full: 1 };
+    let v;
+    try {
+      v = await get("/api/live/combined", { ...q, ref: ref ?? undefined });
+      if (v.gone && my === holds) {        // no longer in the server's memory (a busy run): the newest, and said so
+        note = T("paused: the event shown is no longer in the server's memory; the newest one is kept");
+        v = await get("/api/live/combined", q);
+      }
+    } catch (err) {
+      if (my !== holds) return;
+      holdBusy = false;
+      // nothing kept: the page says why, and Pause is let go, as the waveforms' Pause does (E9)
+      if (!gone && pausedLive()) {
+        toast(t("Pause could not keep the event ({err}): the plot goes on live", { err: err && err.message ? err.message : String(err) }), "error");
+        if (release) release();
+      }
+      return;
+    }
+    if (my !== holds) return;
+    holdBusy = false;
+    if (gone || !pausedLive()) return;
+    held = { ...v, note };
+    show(heldView());
+  }
+
+  // the event kept, as the server sends a view: each trace thinned to the zoom window (as files.py trace_view) and
+  // in the unit of the y axis, from its baseline
+  function heldView() {
+    const bins = wantBins();
+    const out = held.traces.map((x) => {
+      if (!x.present) return x;
+      const n = x.y.length, base = x.baseline;
+      const i0 = zoom ? Math.max(0, Math.min(n, Math.floor((zoom[0] - x.x0_ns) / x.step_ns))) : 0;
+      const i1 = zoom ? Math.max(i0, Math.min(n, Math.ceil((zoom[1] - x.x0_ns) / x.step_ns) + 1)) : n;
+      const env = envelope(x.y, i0, i1, bins);
+      const y = yunit === "raw" ? env.y : env.y.map((s) => (yunit === "mv" ? Math.round((s - base) * MV_PER_ADC * 1000) / 1000
+                                                                          : Math.round((s - base) * 100) / 100));
+      return { ...x, mode: env.mode, x0_ns: x.x0_ns + env.x0 * x.step_ns, step_ns: env.step * x.step_ns, y };
+    });
+    return { ...held, traces: out, yunit };
+  }
+
+  // Match within, Time 0 or the channels changed: another event; at Pause the newest, kept
+  function renew() {
+    if (active && pausedLive() && traces && traces.length) hold(null, T("paused: the newest event, taken again after the change"));
+    else load(true);
+  }
+
   // ---- data ----
   let seq = null, busy = false, again = false, gone = false;
   async function load(force) {
@@ -410,10 +473,16 @@ export function combinedView(app, { getSource, onFiles }) {
     const now = getSource();
     if (now.source === "file" && !now.file) { showNoFile(); return; }
     if (!traces.length) { show({ traces: [], range_ns: [0, 1], source: now.source }); return; }
+    if (pausedLive()) {                     // the event kept at Pause (E2); asked for once, when there is none yet
+      if (held) show(heldView());
+      else if (!holdBusy) hold(onScreen && view && view.source === "live" ? view.ref_ttt : null, T("paused: the event kept at Pause, every sample"));
+      return;
+    }
+    if (held || holdBusy) { held = null; holds += 1; holdBusy = false; seq = null; force = true; }   // Pause let go
     busy = true;
     try {
       const src = getSource();
-      const bins = Math.min(1500, Math.max(200, Math.round(plotEl.clientWidth * (window.devicePixelRatio || 1) / 2)));
+      const bins = wantBins();
       const q = { traces: traces.map(([b, c]) => `${b}:${c}`).join(","), bins, y: yunit, align, window: windowNs,
                   t0: zoom ? zoom[0] : undefined, t1: zoom ? zoom[1] : undefined };
       const asked = q.traces + "|" + src.source + "|" + src.file + "|" + eventNo;
@@ -428,6 +497,7 @@ export function combinedView(app, { getSource, onFiles }) {
       }
       const after = getSource();
       if (traces.map(([b, c]) => `${b}:${c}`).join(",") + "|" + after.source + "|" + after.file + "|" + eventNo !== asked) { again = true; return; }
+      if (pausedLive()) return;             // Pause meanwhile: the event shown is kept, not this newer one (E2)
       if (!gone) show(v);
     } catch (err) {
       if (getSource().source === "file" || force) fail(err);
@@ -448,7 +518,7 @@ export function combinedView(app, { getSource, onFiles }) {
       active = on;
       el.classList.toggle("hidden", !on);
       controls.classList.toggle("hidden", !on);
-      if (on) { requestAnimationFrame(() => load(true)); }
+      if (on) { requestAnimationFrame(() => load(true)); } else onScreen = false;     // hidden: not what Pause keeps (E2)
     },
     sourceChanged() { eventNo = 0; evInput.value = "0"; zoom = null; seq = null; load(true); },
     load,

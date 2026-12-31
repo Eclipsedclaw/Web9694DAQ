@@ -1260,22 +1260,31 @@ class RunManager:
 
     @staticmethod
     def live_combined(snap: dict, traces: list[tuple[int, int]], t_lo: float | None, t_hi: float | None, bins: int,
-                      yunit: str, align: str, window: int) -> dict:
+                      yunit: str, align: str, window: int, full: bool = False, want: int | None = None) -> dict:
         """The combined plot of the run going (else the last run): of the newest 64 records of the first trace's
         channel the newest that the most other traces share (a record of theirs within window ticks), and of every
-        trace that record; the samples are read from the data file (in a thread: this may read a network folder)."""
+        trace that record; the samples are read from the data file (in a thread: this may read a network folder).
+        The live view's Pause (E2): want = the time tag of the reference record of the event the page shows: that
+        event, sought among all the records kept (RECENT_PER_CHANNEL a channel); when it is no longer kept, an answer
+        that says so ("gone") and holds no other event. full: every sample of each trace (files.trace_view)."""
         recent, cfg = snap["recent"], snap["cfg"]
         pre = 2 * cfg.global_config.pulse_pre
         chids = [10000 + 10 * b + c for b, c in traces]
         times = {chid: [r.ttt for _, r in recent.get(chid, [])] for chid in set(chids)}
         ref = recent.get(chids[0], []) if chids else []
         best = None                                         # (traces matched, index of the reference record)
-        for i in range(len(ref) - 1, max(-1, len(ref) - 65), -1):
-            n = sum(1 for chid in chids[1:] if _near(times[chid], ref[i][1].ttt, window) is not None)
-            if best is None or n > best[0]:
-                best = (n, i)
-            if n == len(chids) - 1:
-                break
+        if want is not None:                                # that record, the newest one with this time tag
+            i = next((i for i in range(len(ref) - 1, -1, -1) if ref[i][1].ttt == want), None)
+            if i is None:
+                return {"gone": True, "source": "live", "seq": snap["seq"], "running": snap["running"], "ref_ttt": want}
+            best = (sum(1 for chid in chids[1:] if _near(times[chid], want, window) is not None), i)
+        else:
+            for i in range(len(ref) - 1, max(-1, len(ref) - 65), -1):
+                n = sum(1 for chid in chids[1:] if _near(times[chid], ref[i][1].ttt, window) is not None)
+                if best is None or n > best[0]:
+                    best = (n, i)
+                if n == len(chids) - 1:
+                    break
         ref_ttt = ref[best[1]][1].ttt if best else None
         picks = []
         for (b, c), chid in zip(traces, chids):
@@ -1293,9 +1302,9 @@ class RunManager:
                 picks.append((rec, samples, enabled, ""))
             except OSError as err:
                 picks.append((None, None, enabled, str(err)))
-        out = combined_view(picks, traces, pre, ref_ttt, t_lo, t_hi, bins, yunit, align)
+        out = combined_view(picks, traces, pre, ref_ttt, t_lo, t_hi, bins, "raw" if full else yunit, align, full)
         out.update(source="live", seq=snap["seq"], running=snap["running"], window_ns=window * TTT_NS,
-                   matched=best[0] + 1 if best else 0)
+                   matched=best[0] + 1 if best else 0, full=full)
         return out
 
     async def refresh_tail(self) -> None:

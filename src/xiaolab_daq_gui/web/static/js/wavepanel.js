@@ -135,7 +135,8 @@ export function wavePanel(app, { onBoard } = {}) {
   const howStack = h("div.ctl-stack",
     h("div.group", h("span.label", t("Plot")), plotSeg), avgGroup, unitGroup, rangeGroup, linesGroup, mouseGroup,
     h("div.row.wrap.ctl-buttons", restartBtn, resetBtn));
-  const combo = combinedView(app, { getSource: () => ({ source, file }), onFiles: (paths) => paths.forEach((p) => openedFiles.add(p)) });
+  const combo = combinedView(app, { getSource: () => ({ source, file }), onFiles: (paths) => paths.forEach((p) => openedFiles.add(p)),
+                                    isPaused: () => paused, release: () => setPaused(false) });
   controls.append(
     h("div.ctl-stack",
       h("div.group", h("span.label", t("View")), viewSeg),
@@ -664,6 +665,7 @@ export function wavePanel(app, { onBoard } = {}) {
     shownAge = null;
     pauseBtn.classList.toggle("on", on);
     pauseBtn.setAttribute("aria-pressed", on ? "true" : "false");
+    combo.load(true);             // the Combined view keeps the event it shows in full, or lets it go (E2)
     if (on) { if (source === "live") freeze(); showControls(); return; }
     freezing += 1;                                     // a copy still coming is not wanted any more
     frozen = null;

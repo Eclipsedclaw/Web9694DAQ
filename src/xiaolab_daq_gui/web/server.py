@@ -811,15 +811,27 @@ async def files_combined(request):
 
 @api("viewer")
 async def live_combined(request):
-    """The combined plot of the run going (else the last run), from one moment."""
+    """The combined plot of the run going (else the last run), from one moment. full=1 (the page's Pause, E2): the
+    event with every sample, the one whose reference record has the time tag ref (none: the newest), as the other
+    full=1 answers to every viewer (guests too); at most MAX_TRACES traces of MAX_FULL samples (1 048 576 whole
+    numbers, under 7.5 MB of JSON)."""
     st: Station = request.app["station"]
+    full = int_query(request, "full", 0, 0, 1) == 1
     since = int_query(request, "since", None)
-    if since is not None and since == st.runs.live_seq:
+    if not full and since is not None and since == st.runs.live_seq:
         return {"same": True, "seq": st.runs.live_seq}
     traces, q = traces_query(request), combined_query(request)
+    want = int_query(request, "ref", None, 0, (1 << 64) - 1) if full else None
+    t_lo, t_hi = (None, None) if full else (q["t_lo"], q["t_hi"])             # full: the whole records
     snap = st.runs.combined_snapshot(traces)
-    return await viewer_work(request, st.runs.live_combined, snap, traces, q["t_lo"], q["t_hi"], q["bins"], q["yunit"],
-                             q["align"], q["window"])
+
+    def work():
+        # full: every sample; its JSON is made here too, in the viewers' threads, not in the server's event loop (as
+        # the files' full=1, D9)
+        out = st.runs.live_combined(snap, traces, t_lo, t_hi, q["bins"], q["yunit"], q["align"], q["window"], full, want)
+        return json.dumps(out) if full else out
+    out = await viewer_work(request, work)
+    return web.Response(text=out, content_type="application/json") if full else out
 
 
 @api("viewer")
