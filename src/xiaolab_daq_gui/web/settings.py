@@ -131,8 +131,11 @@ def load_settings(path: Path | None = None) -> ServerSettings:
         return out
     for f in fields(ServerSettings):
         if f.name in data:
+            value = data[f.name]
+            if f.name == "event_window_ns" and type(value) is int and value > 1_000_000:
+                value = 1_000_000       # an older web.json (up to 1e9 before D16): the limit, not the default (S8)
             try:
-                setattr(out, f.name, coerce(f.name, data[f.name], getattr(out, f.name)))
+                setattr(out, f.name, coerce(f.name, value, getattr(out, f.name)))
             except (TypeError, ValueError):
                 pass                    # a broken value: the default stays
     return out
