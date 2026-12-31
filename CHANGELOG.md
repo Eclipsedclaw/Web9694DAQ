@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.147 (2026-12-31)
+
+- Combined Pause no longer brings back an old event: in the Combined view, letting Pause go while the Channels view is shown now drops the kept event, so the next Pause no longer shows an old event as the one kept; a Combined view opened during Pause says it shows the newest event, taken when it was opened (the senior's E2 review)
+
 ## v1.0.146 (2026-12-31)
 
 - Broken sessions.json no longer stops the server: a damaged sign-in file no longer stops the server from starting; it counts as no sign-ins (the senior's n2)

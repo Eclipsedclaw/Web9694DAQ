@@ -466,7 +466,11 @@ export function combinedView(app, { getSource, onFiles, isPaused, release }) {
   // ---- data ----
   let seq = null, busy = false, again = false, gone = false;
   async function load(force) {
-    if (gone || !active) return;
+    if (gone) return;
+    // Pause let go (or a file shown): the event kept goes, also while this view is hidden (E2: kept, it came back at
+    // the next Pause as the event kept then)
+    if (!pausedLive() && (held || holdBusy)) { held = null; holds += 1; holdBusy = false; seq = null; force = true; }
+    if (!active) return;
     if (busy) { again = again || force; return; }
     ensureTraces();
     showChips();
@@ -475,10 +479,13 @@ export function combinedView(app, { getSource, onFiles, isPaused, release }) {
     if (!traces.length) { show({ traces: [], range_ns: [0, 1], source: now.source }); return; }
     if (pausedLive()) {                     // the event kept at Pause (E2); asked for once, when there is none yet
       if (held) show(heldView());
-      else if (!holdBusy) hold(onScreen && view && view.source === "live" ? view.ref_ttt : null, T("paused: the event kept at Pause, every sample"));
+      else if (!holdBusy) {                 // the live event shown; else (this view opened at Pause) the newest, said so
+        const shown = onScreen && view && view.source === "live";
+        hold(shown ? view.ref_ttt : null, shown ? T("paused: the event kept at Pause, every sample")
+                                                : T("paused: the newest event, taken when this view was opened"));
+      }
       return;
     }
-    if (held || holdBusy) { held = null; holds += 1; holdBusy = false; seq = null; force = true; }   // Pause let go
     busy = true;
     try {
       const src = getSource();
