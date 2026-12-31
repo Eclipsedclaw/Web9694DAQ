@@ -291,5 +291,44 @@ class SequenceHugeNumberTests(unittest.TestCase):
             clean({"kind": "repeat", "count": 2.5, "duration_s": 5})
 
 
+# ---- S9 ----
+class StoppedSequenceRestartTests(unittest.TestCase):
+    """S9 (the senior): a sequence stopped "after this run", whose run ended while no server ran: the server after the
+    restart did not follow that run (it had its run.json), and the run stayed "running" in the sequence's record. Now
+    its end comes from its run.json, as for a sequence that goes on; a run the server follows ends in run_ended."""
+
+    def test_end_from_its_record(self):
+        root = folder("s9")
+        st = station(root)
+
+        class Runs:
+            active, last, started = None, None, []
+
+            def start(self, user, **_):
+                self.active = os.path.join(root, f"run{len(self.started) + 1}")
+                self.started.append(self.active)
+                return self.active
+        st.runs = Runs()
+        sequence_module.SequenceManager(st).start("oper1", {"kind": "repeat", "count": 3, "duration_s": 5})
+        sequence_module.SequenceManager(st).stop("oper1")       # Stop after this run (a new manager: its record)
+        run_dir, st.runs.active = st.runs.active, None          # the server stops; the run ends while none runs
+
+        def phases():
+            seq = sequence_module.SequenceManager(st)           # the server after the restart
+            seq.resume()
+            with open(st.state_dir / "sequence.json", encoding="utf-8") as f:
+                saved = [r["phase"] for r in json.load(f)["runs"]]
+            return seq.view()["state"], [r["phase"] for r in seq.view()["runs"]], saved
+        self.assertEqual(phases(), ("stopped by oper1", ["running"], ["running"]))     # no record: not known
+        os.makedirs(run_dir)
+        with open(os.path.join(run_dir, "run.json"), "w", encoding="utf-8") as f:
+            json.dump({"phase": "failed"}, f)
+        st.runs.active = SimpleNamespace(run_dir=run_dir)       # a server that follows it: its end comes at its end
+        self.assertEqual(phases(), ("stopped by oper1", ["running"], ["running"]))
+        st.runs.active = None
+        self.assertEqual(phases(), ("stopped by oper1", ["failed"], ["failed"]))
+        self.assertEqual(len(st.runs.started), 1)               # and no run after it
+
+
 if __name__ == "__main__":
     unittest.main()

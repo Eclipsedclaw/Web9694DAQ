@@ -418,6 +418,10 @@ class SequenceManager:
         it was marked interrupted without either, and the page never showed it). Nothing in the record can stop
         the server from starting."""
         if not self.running():
+            try:                            # (S9) stopped "after this run": how that run ended, if no server follows it
+                self._stopped_run_end()
+            except Exception:               # an odd record: nothing in it stops the server from starting
+                pass
             return
         try:
             self._resume()
@@ -462,6 +466,17 @@ class SequenceManager:
         elif last is None or last["phase"] != "running":  # between two runs: the next one starts as planned
             self._next_at = time.monotonic() + PAUSE_S
         self._save()
+
+    def _stopped_run_end(self) -> None:
+        """A sequence stopped "after this run" keeps how that run ended (C5). When the server after a restart does not
+        follow that run (it ended while no server ran, and has its run.json), its end comes from that record, as for a
+        sequence that goes on (S9: it stayed "running" in the sequence's record). A run followed ends in run_ended."""
+        s, a = self.seq, self.station.runs.active
+        last = s["runs"][-1] if s and s.get("runs") else None
+        if last and last.get("phase") == "running" and (a is None or a.run_dir != last.get("run_dir")):
+            phase = self._recorded_phase(last["run_dir"])
+            if phase is not None:
+                self.run_ended(last["run_dir"], phase)
 
     @staticmethod
     def _recorded_phase(run_dir: str) -> str | None:
