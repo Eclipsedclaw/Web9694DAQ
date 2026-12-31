@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.155 (2026-12-31)
+
+- Text export in the viewers' threads: the text export of events and its check now run in the viewers' own threads, so that many checks at once can no longer make the run's own work wait (the senior's finding 2)
+
 ## v1.0.154 (2026-12-31)
 
 - Server lock free between two deleted parts: while no server runs, the wrapper of a run without the .dat file deletes one finished part at a time and leaves the server's lock free 0.3 s between two, so that a server that starts gets it; a server that cannot start names the pid only if that process lives (the senior's finding 1)

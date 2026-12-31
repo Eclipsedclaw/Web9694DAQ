@@ -913,12 +913,14 @@ async def files_events_text(request):
     lock: asyncio.Lock = request.app["export_lock"]
     if lock.locked():
         return fail(409, "another text export is being made: try again when it is done")
+    # in the viewers' own threads (reader 3, finding 2): in asyncio.to_thread's pool, which also follows the run, about
+    # 28 checks at once of a big file still being opened (no export lock for them) made the run's work wait 3.9 s
     if request.query.get("check") == "1":       # the page asks first: what it would get, or why not
-        export = await asyncio.to_thread(st.files.events_text, path, st.cfg, first, count, window, board)
+        export = await viewer_work(request, st.files.events_text, path, st.cfg, first, count, window, board)
         export.close()
         return {"name": export.name, "events": len(export.events), "total": export.total, "per_card": export.per_card}
     async with lock:
-        export = await asyncio.to_thread(st.files.events_text, path, st.cfg, first, count, window, board)
+        export = await viewer_work(request, st.files.events_text, path, st.cfg, first, count, window, board)
         try:
             response = web.StreamResponse(headers={"Content-Type": "text/plain; charset=utf-8",
                                                    "Content-Disposition": f'attachment; filename="{export.name}"'})
