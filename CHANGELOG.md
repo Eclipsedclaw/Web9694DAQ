@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.137 (2026-12-31)
+
+- Huge whole number in a sequence is a 400 (review): a sequence asked with an absurdly large number now gets a clear refusal instead of a server error (O3)
+
 ## v1.0.136 (2026-12-31)
 
 - Stop looks for this run's wrapper only (review): Stop and the end of a run now only act on this run's own helper process, never another program that reused its process number (the senior's S7)

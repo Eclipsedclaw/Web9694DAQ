@@ -27,6 +27,7 @@ from xiaolab_daq_gui.core.livestats import LiveStats
 from xiaolab_daq_gui.core.rawstream import RawFollower
 from xiaolab_daq_gui.core.testdaq_output import OutputParser
 from xiaolab_daq_gui.web import runs as runs_module
+from xiaolab_daq_gui.web import sequence as sequence_module
 from xiaolab_daq_gui.web import wrapper as wrapper_module
 from xiaolab_daq_gui.web.station import default_config
 from tests.test_d7q6_group3_run import TMP, station
@@ -272,6 +273,22 @@ class WrapperOfThisRunTests(unittest.TestCase):
             for p in (other, mine):
                 p.kill()
                 p.wait()
+
+
+# ---- O3 ----
+class SequenceHugeNumberTests(unittest.TestCase):
+    """O3 (the senior): a whole number too large for a float in a sequence (9**400 runs) was a bare 500
+    (OverflowError); now a clear 400 (ValueError), as the server's whole() since v1.0.118."""
+
+    def test_clear_refusal(self):
+        clean = sequence_module.SequenceManager.clean
+        with self.assertRaisesRegex(ValueError, "^from 1 to"):
+            clean({"kind": "repeat", "count": 9 ** 400, "duration_s": 5})
+        with self.assertRaisesRegex(ValueError, "needs a run time from"):
+            clean({"kind": "scan", "target": "threshold", "values": [100], "duration_s": -9 ** 400})
+        self.assertEqual(clean({"kind": "repeat", "count": 3, "duration_s": "5"})["count"], 3)      # as before
+        with self.assertRaisesRegex(ValueError, "count must be a whole number"):
+            clean({"kind": "repeat", "count": 2.5, "duration_s": 5})
 
 
 if __name__ == "__main__":
