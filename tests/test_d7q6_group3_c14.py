@@ -14,6 +14,8 @@ import io
 import json
 import os
 import shutil
+import signal
+import subprocess
 import sys
 import time
 import unittest
@@ -240,6 +242,36 @@ class DamagedFileReasonTests(unittest.TestCase):
         self.assertEqual(runs_module.RunManager._missing_waveforms(a, a.parser.finish(0)),
                          f"{os.path.basename(dat)} is damaged (bad record header 0x00000000 at byte 192): testDAQ "
                          "counted 10 waveforms, the live view could read 6 of them")
+
+
+# ---- S7 ----
+class WrapperOfThisRunTests(unittest.TestCase):
+    """S7 (the senior): Stop (_signal) and the end of a run (_ended) took any process with the wrapper's module name in
+    its command line as the run's wrapper: another run's wrapper that got the old pid was sent Stop, and the run was
+    not seen to end. Now only the process that names this run's testdaq.pid, as Kill looks for it (C15)."""
+
+    def test_only_this_runs_wrapper(self):
+        root = folder("s7")
+        rm = runs_module.RunManager(station(root))
+        cfg = default_config()
+        sleep = [sys.executable, "-c", "import time; time.sleep(30)"]
+        other = subprocess.Popen(sleep + ["xiaolab_daq_gui.web.wrapper", "--pid-file",
+                                          os.path.join(root, "other_run", "testdaq.pid")])
+        mine = subprocess.Popen(sleep + ["xiaolab_daq_gui.web.wrapper", "--pid-file", os.path.join(root, "testdaq.pid")])
+        try:
+            a = runs_module.Active(root, cfg, [], time.time() - 100, "t", False, other.pid, OutputParser(cfg),
+                                   LiveStats(cfg))
+            self.assertFalse(rm._signal(a, signal.SIGTERM))
+            self.assertEqual(rm._ended(a), runs_module.UNKNOWN_EXIT)    # its wrapper has gone, testDAQ is not known
+            time.sleep(0.2)
+            self.assertIsNone(other.poll())                             # not sent Stop
+            a.wrapper_pid = mine.pid
+            self.assertTrue(rm._signal(a, 0))                           # 0: only whether it would be sent
+            self.assertIsNone(rm._ended(a))
+        finally:
+            for p in (other, mine):
+                p.kill()
+                p.wait()
 
 
 if __name__ == "__main__":

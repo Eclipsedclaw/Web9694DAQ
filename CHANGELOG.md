@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.136 (2026-12-31)
+
+- Stop looks for this run's wrapper only (review): Stop and the end of a run now only act on this run's own helper process, never another program that reused its process number (the senior's S7)
+
 ## v1.0.135 (2026-12-31)
 
 - Damaged data file named as the reason (review): a run that fails because a data file is damaged now names that file instead of suggesting a full disk (the senior's S6)
