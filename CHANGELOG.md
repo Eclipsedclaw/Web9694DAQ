@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.115 (2026-12-31)
+
+- No lag line while last data are read (review): at the end of a run, while its last data are read, the plots no longer say they lag behind the run, since testDAQ has already stopped (the senior's S5, C10)
+
 ## v1.0.114 (2026-12-31)
 
 - Save-target test follows B11's message: the test of Save's target check now expects the message B11 gives for a read-only file ("is read-only: Save as… another file"); the file is refused as before
