@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.129 (2026-12-31)
+
+- Shell check on the raw folder testDAQ gets: a relative raw folder of a configuration kept in a folder like "my confs" or "a;b" is refused before the start (3b, B14)
+
 ## v1.0.128 (2026-12-31)
 
 - Open errors never show the file's text: when Open... cannot read a file, the error gives the line and the kind of problem, never text from the file (3b, B13)

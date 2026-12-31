@@ -3,8 +3,9 @@ reviewers' IDs D12, B13, B14, D2, B6, and the overflows O1, O2), each test faili
 
 import os
 
-from xiaolab_daq_gui.core.daqconfig import ConfigError, config_from_text
+from xiaolab_daq_gui.core.daqconfig import ConfigError, check_config, config_from_text, save_config
 from xiaolab_daq_gui.web.files import DataFiles, FileAccessError
+from tests.test_core import lab_config
 from tests.test_web import CHANGE, WebTestCase
 
 SECRET = "hunter2Secret"            # a line of a file that is not a configuration, e.g. a key or a password
@@ -75,3 +76,35 @@ class ReadingErrorTests(WebTestCase):
         self.assertEqual(r.status, 400, await r.text())
         self.assertIn("line 2: expected a value, found a name", (await r.json())["error"])
         self.assertNotIn(s, await r.text())
+
+
+class ShellFolderTests(WebTestCase):
+    def shell_errors(self, cfg, base):
+        return [p.message for p in check_config(cfg, check_paths=False, base=base)
+                if p.where == "global.rawdataFileDir" and p.level == "error" and "shell" in p.message]
+
+    async def test_b14_resolved_raw_folder_checked(self):
+        """B14: the shell check looked at the raw data folder as written, so a relative one ("raw") of a configuration
+        in a folder such as "my confs" or "a;b" passed, and testDAQ got the full path, which its shell cuts or runs.
+        The folder testDAQ gets is checked now; normal folders start as before."""
+        cfg = lab_config()
+        cfg.global_config.rawdataFileDir, cfg.global_config.daqruntime = "raw", 4
+        for name in ("my confs", "a;b", "x$(id)", "c#1"):
+            self.assertTrue(self.shell_errors(cfg, os.path.join(self.root, name)), name)
+        self.assertEqual(self.shell_errors(cfg, os.path.join(self.root, "confs")), [])
+        await self.login("oper1")
+        for name, status in (("my confs", 409), ("confs", 200)):
+            os.makedirs(os.path.join(self.root, name, "raw"))
+            path = os.path.join(self.root, name, "test.conf")
+            save_config(cfg, path)
+            r = await self.client.post("/api/config/open", json={"path": path}, headers=CHANGE)
+            self.assertEqual(r.status, 200, await r.text())
+            r = await self.client.post("/api/run/start", json={}, headers=CHANGE)
+            self.assertEqual(r.status, status, await r.text())
+        self.assertIn("my confs/raw: it must not contain blanks", self.shell_errors(cfg, os.path.join(self.root,
+                                                                                                    "my confs"))[0])
+        self.assertEqual((await self.client.post("/api/run/stop", headers=CHANGE)).status, 200)
+
+        async def ended():
+            return self.station.runs.active is None
+        await self.wait(ended, 30, "the end of the run")
