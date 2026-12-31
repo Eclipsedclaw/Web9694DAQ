@@ -130,8 +130,10 @@ def me(request: web.Request) -> dict:
 def whole(data: dict, key: str, default=None, lo=None, hi=None) -> int:
     """data[key] as a whole number from a JSON body (absent: default); anything else is a 400 (S6)."""
     value = data.get(key, default)
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
-            or value != int(value):          # Infinity (JSON allows it): int() raised OverflowError, a bare 500 (D10)
+    # Infinity (JSON allows it): int() raised OverflowError, a bare 500 (D10); isfinite only for a float: an int of
+    # 309 to 4300 digits overflowed in it, a bare 500 too (S3)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or isinstance(value, float) and (not math.isfinite(value) or value != int(value)):
         raise ValueError(f"{key} must be a whole number")
     value = int(value)
     if lo is not None and value < lo or hi is not None and value > hi:

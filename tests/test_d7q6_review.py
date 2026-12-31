@@ -122,5 +122,18 @@ class DiscardTests(PageCase):
         self.assertEqual(out, {"reloaded": "the note in the file", "shown": "someone else's note", "errors": []})
 
 
+class LongNumberTests(WebTestCase):
+    async def test_s3_long_whole_number_is_a_400(self):
+        """S3: a whole number of 309 to 4300 digits (JSON allows it; Python reads it as an int) still gave a bare
+        server error (500): math.isfinite makes a float of it, which overflows (D10 took only Infinity)."""
+        await self.login("view1")
+        for digits in (309, 400, 4300):
+            for sign, why in (("", "no such job"), ("-", "id must be from 0")):
+                r = await self.client.post("/api/tools/cancel", data='{"id": %s%s}' % (sign, "9" * digits),
+                                           headers={**CHANGE, "Content-Type": "application/json"})
+                self.assertEqual(r.status, 400, (sign, digits))
+                self.assertTrue((await r.json())["error"].startswith(why), (sign, digits))
+
+
 if __name__ == "__main__":
     unittest.main()

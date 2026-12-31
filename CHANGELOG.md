@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.118 (2026-12-31)
+
+- Very long whole numbers give a clear 400 (review): a request with a whole number of hundreds of digits gets a short error message instead of a bare server error (the senior's S3, D10)
+
 ## v1.0.117 (2026-12-31)
 
 - Discard lets the note box follow again (review): after Discard, the note box follows other people's note changes again right away (the senior's S2)
