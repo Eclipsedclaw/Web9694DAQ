@@ -376,3 +376,23 @@ class RefusedPageTests(PageScriptCase):
                 self.assertEqual(out["toasts"], [want])
                 self.assertEqual((out["made"], out["errors"]), (["run"], []))       # started when it got in
                 self.assertNotIn(want, out["after"])
+
+
+class PasswordTimeOutTests(PageScriptCase):
+    def test_n1_sign_in_waits_longer_than_the_server(self):
+        """n1: the sign-in and the password change gave up after TIME_OUT_MS (30 s), and the server answers a wrong
+        password when the next try is allowed, up to LOGIN_WAIT_MAX_S (30 s) later: from the 7th wrong password in a
+        row the page said "the server did not answer in time" instead of "wrong password". These two now wait 40 s."""
+        out = self.run_page("""
+            import { done, reply } from "./browser.js";
+            const waits = [], real = globalThis.setTimeout;
+            globalThis.setTimeout = (fn, ms, ...args) => { waits.push(ms); return real(fn, ms, ...args); };
+            globalThis.answer = () => reply(401, { error: "wrong user name or password" });
+            const { get, post } = await import("./js/api.js");
+            for (const ask of [() => post("/api/login", {}), () => post("/api/password", {}), () => get("/api/state")]) {
+              try { await ask(); } catch (err) { /* refused: only its time limit counts here */ }
+            }
+            done({ waits });
+        """)
+        self.assertEqual(out["waits"], [40000, 40000, 30000])
+        self.assertGreater(out["waits"][0] / 1000, server.LOGIN_WAIT_MAX_S + 5)     # the server's longest wait, and more
