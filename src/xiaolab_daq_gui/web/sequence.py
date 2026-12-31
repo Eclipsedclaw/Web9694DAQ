@@ -114,6 +114,8 @@ def _whole(spec: dict, key: str, default: int = 0) -> int:
         return default
     if isinstance(v, bool) or not isinstance(v, (int, float, str)):
         raise ValueError(f"{key} must be a whole number")
+    if isinstance(v, int):          # any size (its range is checked by the caller): float() of one too large for a
+        return v                    # float raised OverflowError, a bare 500 (O3; server.py whole() since v1.0.118)
     try:
         x = float(v)
     except ValueError:
