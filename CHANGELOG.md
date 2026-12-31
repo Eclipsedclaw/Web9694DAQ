@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.122 (2026-12-31)
+
+- Expired sign-ins removed from sessions.json: sign-ins that have run out are now removed from the server's sign-in file instead of piling up (3b, D13)
+
 ## v1.0.121 (2026-12-31)
 
 - Password change waits after a wrong password: a wrong present password in "Change password" now makes the next try wait, the same way sign-in does (3b, D7)
