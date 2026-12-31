@@ -649,6 +649,10 @@ def check_config(cfg: DaqConfig, check_paths: bool = True, base: str | None = No
     if SHELL_UNSAFE.search(g.rawdataFileDir):
         err("global.rawdataFileDir", "the raw data folder must not contain blanks or any of ; & | $ ` \\ \" ' < > ( ) "
             "{ } [ ] * ? ! # ~ ^: testDAQ passes it to the shell")
+    elif SHELL_UNSAFE.search(folder):   # the folder testDAQ is given: a relative one from the configuration's folder (B14)
+        err("global.rawdataFileDir", f"the raw data folder, counted from the configuration file's folder, is {folder}: "
+            "it must not contain blanks or any of ; & | $ ` \\ \" ' < > ( ) { } [ ] * ? ! # ~ ^, as testDAQ passes it "
+            "to the shell; give a full path without them")
     elif check_paths and not os.path.isdir(folder) and g.writeRawFile:
         err("global.rawdataFileDir", f"folder {folder} does not exist (testDAQ stops)")
     elif check_paths and not os.path.isdir(folder):     # the web server gives testDAQ a folder of its own then
