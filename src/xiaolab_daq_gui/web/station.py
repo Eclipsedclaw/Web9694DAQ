@@ -41,6 +41,20 @@ LOCK_WAIT_S = 4.0           # a new server waits this long for LOCK_FILE (at a r
                             # server stays up: a server refused later would end after build.sh removed the old build
 
 
+def _lives(pid: str) -> bool:
+    """Whether the text pid names a process that lives now (one of another account too)."""
+    try:
+        number = int(pid)
+        if number > 0:
+            os.kill(number, 0)
+            return True
+    except PermissionError:             # it lives, as another account's process
+        return True
+    except (ValueError, OverflowError, OSError):
+        pass
+    return False
+
+
 class StateFolderBusy(RuntimeError):
     """Another server uses this state folder (the same account on another port, a trial server "as yourself"): both
     would follow the run and the sequence, and each next run would start twice (the senior's check of the resume)."""
@@ -200,6 +214,8 @@ class Station:
                     continue
                 pid = os.pread(fd, 20, 0).decode("ascii", "replace").strip()
                 os.close(fd)
+                if not _lives(pid):     # a server long gone (reader 3, finding 1): someone else holds the lock now
+                    pid = ""
                 raise StateFolderBusy(f"another XIAOLAB DAQ server{f' (pid {pid})' if pid else ''} uses the state "
                                       f"folder {self.state_dir}, so this one does not start: one server per state "
                                       "folder (a trial server needs its own XDG_STATE_HOME)") from None
