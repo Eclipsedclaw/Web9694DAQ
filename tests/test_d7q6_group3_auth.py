@@ -228,10 +228,46 @@ class ViewerLimitTests(WebTestCase):
         self.assertEqual((await answers[0].json())["waveforms"], 8)
         self.assertEqual(len(inside), 6)
         self.assertTrue(all(name.startswith("viewer") for name in inside), inside)
-        pool = self.client.app["viewer_pool"]
+        pools = [self.client.app["viewer_pool"], self.client.app["live_pool"]]
         await self.client.close()                                               # the server stops
-        with self.assertRaises(RuntimeError):                                   # its pool is shut down
-            pool.submit(print)
+        for pool in pools:                                                      # its pools are shut down
+            with self.assertRaises(RuntimeError):
+                pool.submit(print)
+
+    async def test_d8_3_live_views_answered_while_file_views_hang(self):
+        """D8-3: the live views shared the file views' threads; a big .dat file takes 15 s and more to open the first
+        time and all requests of a file wait for it, so that two people on the Tools page could stop the Combined,
+        average and full live plots for everybody. The live views (/api/live/) now have LIVE_THREADS of their own."""
+        dat = os.path.join(self.root, "data", "run00095.dat")
+        write_dat(dat, [(10010 + c, 5000, 0) for c in range(8)])
+        real_info, real_live = self.station.files.info, self.station.runs.live_combined
+        hung, live, go = [], [], threading.Event()
+
+        def info(*args):
+            hung.append(threading.current_thread().name)
+            go.wait(20)
+            return real_info(*args)
+
+        def live_combined(*args):
+            live.append(threading.current_thread().name)
+            return real_live(*args)
+        with mock.patch.object(self.station.files, "info", info), \
+                mock.patch.object(self.station.runs, "live_combined", live_combined):
+            asks = [asyncio.ensure_future(self.client.get("/api/files/info", params={"path": dat}))
+                    for _ in range(server.VIEWER_THREADS + 1)]
+            try:
+                async def all_taken():
+                    return len(hung) >= server.VIEWER_THREADS
+                await self.wait(all_taken, 10, "the file views' threads all at work")
+                r = await asyncio.wait_for(self.client.get("/api/live/combined", params={"traces": "1:0,2:1"}), 10)
+                self.assertEqual(r.status, 200, await r.text())
+                self.assertEqual(len(hung), server.VIEWER_THREADS)             # the file views still hang
+            finally:
+                go.set()
+            self.assertEqual([a.status for a in await asyncio.gather(*asks)], [200] * (server.VIEWER_THREADS + 1))
+        self.assertEqual(len(live), 1)
+        self.assertTrue(live[0].startswith("live"), live)
+        self.assertTrue(all(name.startswith("viewer") for name in hung), hung)
 
     async def browser(self, name=None):
         """Another browser on this server, signed in as name (None: a guest)."""

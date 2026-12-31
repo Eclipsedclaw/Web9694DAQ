@@ -45,7 +45,8 @@ EXPORT_MAX_S = 3600             # and one that takes longer than this in all, so
 LOGIN_WAIT_MAX_S = 30           # a wrong password: the next try of that name waits 0.5 s, 1 s, 2 s, ... up to this
 LOGIN_CHECKS = 2                # password checks at once (scrypt: 16 MB and 50 ms each)
 LOGIN_NAMES_KEPT = 5000         # names with failed tries remembered at most
-VIEWER_THREADS = 4              # threads for the heavy requests of the file and live views, apart (D8)
+VIEWER_THREADS = 4              # threads for the heavy requests of the file views, apart (D8) ...
+LIVE_THREADS = 2                # ... and of the live views, apart from those too (D8-3)
 LIVE_MAX = 32                   # open pages (live connections) of viewers and guests at most (D8) ...
 LIVE_PER_NAME = 8               # ... of one signed-in viewer's name
 LIVE_PER_GUESTS = 16            # ... of the guests of one address (through ssh -L all come from one, D8-2)
@@ -737,11 +738,14 @@ async def browse_folder(request):
 
 # ---- data files ----
 async def viewer_work(request: web.Request, fn, *args):
-    """fn(*args) in the viewers' own threads, at most VIEWER_THREADS at once (D8): the heavy requests of the file and
-    live views ran in the pool of asyncio.to_thread, as many at once as were sent, with the run's own work (the data
-    files it follows, its records), which could then wait behind them."""
+    """fn(*args) in the viewers' own threads (D8): the heavy requests of the file and live views ran in the pool of
+    asyncio.to_thread, as many at once as were sent, with the run's own work (the data files it follows, its
+    records), which could then wait behind them. The live views (/api/live/) have LIVE_THREADS of their own, the file
+    views VIEWER_THREADS: a big .dat file takes 15 s and more to open the first time and all requests of a file wait
+    for it, so that file views could take every thread and stop the live plots for everybody (D8-3)."""
+    pool = request.app["live_pool" if request.path.startswith("/api/live/") else "viewer_pool"]
     return await asyncio.get_running_loop().run_in_executor(
-        request.app["viewer_pool"], functools.partial(contextvars.copy_context().run, fn, *args))
+        pool, functools.partial(contextvars.copy_context().run, fn, *args))
 
 
 @api("viewer")
@@ -1021,6 +1025,7 @@ def create_app(station: Station | None = None) -> web.Application:
     app["sockets"] = set()                      # the pages' live connections
     app["live"] = Counter()                     # live_key() -> its counted live connections (D8)
     app["viewer_pool"] = ThreadPoolExecutor(VIEWER_THREADS, thread_name_prefix="viewer")   # viewer_work() (D8)
+    app["live_pool"] = ThreadPoolExecutor(LIVE_THREADS, thread_name_prefix="live")         # its live views (D8-3)
     app["index"] = (STATIC / "index.html").read_text(encoding="utf-8").replace("{{version}}", __version__)
     app.on_response_prepare.append(security_headers)
     r = app.router
@@ -1082,7 +1087,8 @@ def create_app(station: Station | None = None) -> web.Application:
     async def cleanup(app):
         for task in app["background"]:
             task.cancel()
-        app["viewer_pool"].shutdown(wait=False, cancel_futures=True)     # the work still waiting is dropped (D8)
+        for pool in (app["viewer_pool"], app["live_pool"]):              # the work still waiting is dropped (D8)
+            pool.shutdown(wait=False, cancel_futures=True)
         await app["station"].stop()
 
     async def shutdown(app):
