@@ -875,9 +875,11 @@ export function wavePanel(app, { onBoard } = {}) {
   }
 
   // live: how old the newest trigger shown is (the server's data_age_s, half the request's round trip for its way
-  // here, and the time since), until newer data come; not for a file, at Pause or without a run going (v1.0.39)
+  // here, and the time since), until newer data come; not for a file, at Pause or without a run going (v1.0.39), nor
+  // while the server reads a run's last data: testDAQ has ended, so nothing lags behind it (S5)
   function showAge() {
-    const on = Boolean(shownAge) && source === "live" && !paused && viewMode !== "combined" && Boolean(app.state.run && app.state.run.active);
+    const r = app.state.run;
+    const on = Boolean(shownAge) && source === "live" && !paused && viewMode !== "combined" && Boolean(r && r.active) && r.phase !== "ending";
     ageLine.classList.toggle("hidden", !on);
     if (!on) return;
     const s = shownAge.s + (performance.now() - shownAge.at) / 1000, late = s > AGE_WARN_S;
