@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.146 (2026-12-31)
+
+- Broken sessions.json no longer stops the server: a damaged sign-in file no longer stops the server from starting; it counts as no sign-ins (the senior's n2)
+
 ## v1.0.145 (2026-12-31)
 
 - Sign-in waits 40 s for its answer: after many wrong passwords in a row, the page now says "wrong password" instead of "the server did not answer in time" (the senior's n1)

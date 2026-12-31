@@ -224,7 +224,8 @@ class Sessions:
         try:
             with open(self.path, encoding="utf-8") as f:
                 self._by_hash = json.load(f).get("sessions", {})
-        except (OSError, ValueError):
+        # AttributeError: a top level that is no object, e.g. a list (n2: it stopped the server at start)
+        except (OSError, ValueError, AttributeError):
             self._by_hash = {}
         if not isinstance(self._by_hash, dict):
             self._by_hash = {}
