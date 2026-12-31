@@ -6,7 +6,8 @@
 #
 # and afterwards just  sudo ./build.sh  (the service keeps its account and port).
 #
-#   FOLDER           a name (the build goes to /opt/NAME) or an absolute path; default: XIAOLAB_DAQ_WEB
+#   FOLDER           a name (the build goes to /opt/NAME) or an absolute path, without blanks or special
+#                    characters; default: XIAOLAB_DAQ_WEB
 #   --service-user   the account that runs the server, testDAQ and the tools (it needs the raw data folder);
 #                    needed the first time, then taken from the installed service
 #   --port N         where the server listens, on localhost only; default 8765 (or the installed one)
@@ -19,7 +20,8 @@
 #   --unit-dir DIR   write the service file into DIR and do not touch systemd (to check it); as --no-service,
 #                    not for the FOLDER the installed service runs from
 #   --workspace DIR  the folder that holds ad9694daqtrigchain (testDAQ, raw2root_new) and SJTU_TOFmeter (the
-#                    analysis scripts), for the default program paths; the service gets it as
+#                    analysis scripts), for the default program paths; it must hold ad9694daqtrigchain, and
+#                    have no blanks or special characters in its path; the service gets it as
 #                    XIAOLAB_DAQ_WORKSPACE. Default: the installed service's, else the folder above this one
 #                    if ad9694daqtrigchain is there
 #   --force          build and restart the service even while a run sequence is going (see below)
@@ -46,6 +48,7 @@ bin_dir="$test_root/usr/local/bin"
 make_link=1
 command=xiaolab-daq-web
 service=1 service_user="" port="" admin="" unit_dir="$test_root/etc/systemd/system" workspace=""
+workspace_given=0                               # --workspace on the command line (else the installed one)
 unit_name=xiaolab-daq-web.service
 python="${PYTHON:-/usr/bin/python3}"
 marker="XIAOLAB DAQ GUI build"                  # first line of BUILD_INFO: only such folders are replaced
@@ -73,7 +76,7 @@ while [ $# -gt 0 ]; do
         --bin-dir) bin_dir="${2:?--bin-dir needs a folder}"; shift 2 ;;
         --no-link) make_link=0; shift ;;
         --unit-dir) unit_dir="${2:?--unit-dir needs a folder}"; shift 2 ;;
-        --workspace) workspace="${2:?--workspace needs a folder}"; shift 2 ;;
+        --workspace) workspace="${2:?--workspace needs a folder}"; workspace_given=1; shift 2 ;;
         --force) force=1; shift ;;
         -h|--help) awk 'NR > 1 && /^#/ {sub(/^# ?/, ""); print; next} NR > 1 {exit}' "$0"; exit 0 ;;
         -*) fail "unknown option $1 (see ./build.sh --help)" ;;
@@ -85,6 +88,8 @@ case "$name" in
     */*|.|..|"") fail "FOLDER is a plain name (built in /opt/NAME) or an absolute path, not '$name'" ;;
     *) dest="$(realpath -m "$test_root/opt/$name")" ;;
 esac
+# (F14) the service file names FOLDER in ExecStart, where a blank splits the command and % is a systemd specifier
+[[ "$dest" =~ ^[A-Za-z0-9._/-]+$ ]] || fail "FOLDER: use a folder without blanks or special characters, not '$dest'"
 old="$dest.previous"
 new="$dest.new"
 link="$bin_dir/$command"
@@ -136,6 +141,10 @@ if [ "$service" = 1 ]; then
         [ -d "$workspace" ] || fail "--workspace $workspace is not a folder"
         workspace="$(realpath "$workspace")"
         [[ "$workspace" =~ ^[A-Za-z0-9._/-]+$ ]] || fail "--workspace: use a folder without blanks or special characters"
+        if [ ! -d "$workspace/ad9694daqtrigchain" ]; then       # (F14) the default program paths start there
+            [ "$workspace_given" = 0 ] || fail "--workspace $workspace does not hold ad9694daqtrigchain (testDAQ, raw2root_new): give the folder that holds it"
+            echo "Note: the installed service's workspace $workspace does not hold ad9694daqtrigchain: give the right one with --workspace DIR, or set the program paths on the Settings page"
+        fi
     fi
     [ -n "$service_user" ] || fail "the first build needs --service-user NAME: the account that runs the server and testDAQ (e.g. the owner of the raw data folder); or --no-service"
     id -u "$service_user" >/dev/null 2>&1 || fail "there is no account $service_user"

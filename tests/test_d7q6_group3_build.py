@@ -59,3 +59,28 @@ class BuildChecksGroup3Tests(base.BuildScriptTests):
         p = self.build("--help")
         self.assertNotIn("e.g. to try a build in another FOLDER", p.stdout)
         self.assertIn("To try a build in another FOLDER: --no-service --no-link", p.stdout)
+
+    def test_f14_folder_without_blanks_or_specials(self):
+        """F14: a FOLDER with a blank or % (systemd's specifier sign) is refused before anything is made."""
+        for name in ("XIAOLAB DAQ", "XIAOLAB%i", os.path.join(self.sys, "opt", "a b")):
+            p = self.build(name, "--service-user", ME.pw_name, ok=False)
+            self.assertIn("FOLDER: use a folder without blanks or special characters", p.stderr)
+        self.assertEqual(self.opt(), [])
+        self.assertFalse(os.path.exists(self.unit))
+
+    def test_f14_workspace_holds_ad9694daqtrigchain(self):
+        """F14: a --workspace without ad9694daqtrigchain is refused before anything is made; with it, the service
+        gets it; a workspace taken over from the installed service that lost it only gets a note."""
+        ws = os.path.join(self.dir, "workspace")
+        os.makedirs(ws)
+        p = self.build("--service-user", ME.pw_name, "--workspace", ws, ok=False)
+        self.assertIn(f"--workspace {ws} does not hold ad9694daqtrigchain", p.stderr)
+        self.assertEqual(self.opt(), [])
+        os.makedirs(os.path.join(ws, "ad9694daqtrigchain"))
+        self.build("--service-user", ME.pw_name, "--workspace", ws)
+        self.assertIn(f"\nEnvironment=XIAOLAB_DAQ_WORKSPACE={ws}\n", read(self.unit))
+        os.rmdir(os.path.join(ws, "ad9694daqtrigchain"))
+        self.version("1.0.1")
+        p = self.build()
+        self.assertIn("does not hold ad9694daqtrigchain", p.stdout)
+        self.assertEqual(self.installed(), "v1.0.1")
