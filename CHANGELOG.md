@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.132 (2026-12-31)
+
+- web.json readable only by the service: web.json is now readable by the service account only, and the group can no longer write its folder; set at the next Settings Save (3b, B6)
+
 ## v1.0.131 (2026-12-31)
 
 - Huge numbers in a configuration give a 400: the same number in a configuration edit is a clear 400 instead of a server error (O2)

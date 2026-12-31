@@ -3,11 +3,13 @@ reviewers' IDs D12, B13, B14, D2, B6, and the overflows O1, O2), each test faili
 
 import json
 import os
+import stat
 from pathlib import Path
+from unittest import mock
 
 from xiaolab_daq_gui.core.daqconfig import ConfigError, check_config, config_from_text, save_config
 from xiaolab_daq_gui.web.files import DataFiles, FileAccessError
-from xiaolab_daq_gui.web.settings import load_settings
+from xiaolab_daq_gui.web.settings import ServerSettings, load_settings, save_settings, settings_path
 from tests.test_core import lab_config
 from tests.test_web import CHANGE, WebTestCase
 
@@ -147,3 +149,33 @@ class OverflowTests(WebTestCase):
         r = await self.client.put("/api/config", json={"config": c["config"], "base": c["version"]}, headers=CHANGE)
         self.assertEqual(r.status, 200, await r.text())
         self.assertEqual(self.station.cfg.global_config.daqruntime, 77)
+
+
+def mode(path):
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+class SettingsFileTests(WebTestCase):
+    async def test_b6_web_json_private(self):
+        """B6: web.json was written group-readable, in a folder made group-writable under UMask 0002, so a group member
+        could set the programs the service runs (testdaq, raw2root). It is 0600 now, its new folder 0700; a folder of
+        the service account's that exists loses group and other write; another account's folder is left as it is."""
+        self.addCleanup(os.umask, os.umask(0o002))
+        folder = os.path.join(self.root, "config_new", "xiaolab_daq_gui")
+        path = Path(folder) / "web.json"
+        save_settings(ServerSettings(refresh_ms=300), path)
+        self.assertEqual((mode(folder), mode(path)), (0o700, 0o600))
+        self.assertEqual(json.loads(path.read_text())["refresh_ms"], 300)
+        os.chmod(folder, 0o777)
+        with mock.patch.object(os, "getuid", return_value=os.getuid() + 1):     # as if another account's folder
+            save_settings(ServerSettings(), path)
+        self.assertEqual((mode(folder), mode(path)), (0o777, 0o600))
+        save_settings(ServerSettings(), path)
+        self.assertEqual(mode(folder), 0o755)
+        await self.login("admin1")                                  # Save on the Settings page
+        os.chmod(settings_path(), 0o644)
+        os.chmod(settings_path().parent, 0o775)
+        r = await self.client.put("/api/settings", json={"changes": {"refresh_ms": 300}}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertEqual((mode(settings_path().parent), mode(settings_path())), (0o755, 0o600))
+        self.assertEqual(load_settings().refresh_ms, 300)
