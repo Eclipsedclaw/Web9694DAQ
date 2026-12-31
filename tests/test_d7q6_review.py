@@ -80,5 +80,47 @@ class NoteClashTests(PageCase):
         self.assertTrue([x for x in out["toasts"] if "added, removed or moved boards" in x], out["toasts"])
 
 
+# the dialogs (ui.js) look for the field to put the focus in: none in the stand-in browser
+QUERY = r"""
+FakeElement.prototype.querySelector = function () { return null; };
+FakeElement.prototype.querySelectorAll = function () { return []; };
+"""
+
+
+class DiscardTests(PageCase):
+    def test_s2_note_box_follows_again_after_discard(self):
+        """S2: a note the server did not take, then Reload from file and "Discard": the page still held its note as
+        not sent, so the box no longer took the server's note (someone else's edit, while a field of the form had the
+        focus) until a note was sent again. Discard now clears that too."""
+        out = self.run_page(config_page(r"""
+            const theirs = { ...CONF, version: CONF.version + 3, note: "someone else's note" };
+            globalThis.answer = (url) => {
+              if (url.startsWith("/api/note")) return reply(400, { error: "the note was refused" });       // not taken
+              if (url.startsWith("/api/config/reload")) return reply(200, { ...CONF, version: CONF.version + 2, note: "the note in the file" });
+              return reply(404, { error: "not here" });
+            };
+            const root = document.createElement("main");
+            const page = configPage(root, app);
+            const box = byLabel(root, "Note");
+            box.value = "__TYPED__";
+            box.fire("input");                                     // sent 600 ms after the last key: refused
+            await sleep(900);
+            findAll(root, (n) => n.tagName === "BUTTON" && n.textContent.includes("Reload from file"))[0].fire("click");
+            let discard = null;
+            for (let i = 0; i < 100 && !discard; i++) {
+              discard = findAll(document.body, (n) => n.tagName === "BUTTON" && n.textContent === "Discard")[0];
+              if (!discard) await sleep(20);
+            }
+            discard.fire("click");                                 // what was not on the server is discarded
+            await sleep(100);
+            const reloaded = box.value;
+            document.activeElement = findAll(root, (n) => n.tagName === "INPUT")[0];   // a field of the form is in use
+            app.state.config = theirs;                             // someone else's note
+            page.update("config", { type: "config", config: theirs });
+            done({ reloaded, shown: box.value });
+        """.replace("__TYPED__", TYPED)), browser=test_d7q8.FAKE_BROWSER + QUERY)
+        self.assertEqual(out, {"reloaded": "the note in the file", "shown": "someone else's note", "errors": []})
+
+
 if __name__ == "__main__":
     unittest.main()
