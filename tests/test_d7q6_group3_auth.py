@@ -18,7 +18,8 @@ from aiohttp.test_utils import TestClient
 
 from xiaolab_daq_gui.web import server
 from xiaolab_daq_gui.web.accounts import SESSION_IDLE_S, SESSION_MAX_S, Sessions
-from tests.test_web import CHANGE, PASSWORD, TMP, WebTestCase, write_dat
+from tests.test_d7q6_page import PAGE_STUBS, PageScriptCase
+from tests.test_web import CHANGE, PASSWORD, STATIC, TMP, WebTestCase, write_dat
 
 
 class PasswordChangeLimitTests(WebTestCase):
@@ -232,35 +233,110 @@ class ViewerLimitTests(WebTestCase):
         with self.assertRaises(RuntimeError):                                   # its pool is shut down
             pool.submit(print)
 
+    async def browser(self, name=None):
+        """Another browser on this server, signed in as name (None: a guest)."""
+        client = TestClient(self.client.server)
+        self.addAsyncCleanup(client.close)
+        if name:
+            await self.login(name, client=client)
+        return client
+
+    async def connected(self, client):
+        ws = await client.ws_connect("/api/events")
+        self.assertEqual((await ws.receive_json())["type"], "hello")
+        return ws
+
+    async def refused(self, client, reason, kind, most):
+        """The live connection of client is refused (429) with the reason, also as a plain request, and /api/me says
+        why (live_refused, for the page: D8-1)."""
+        with self.assertRaises(aiohttp.WSServerHandshakeError) as caught:
+            await client.ws_connect("/api/events")
+        self.assertEqual(caught.exception.status, 429)
+        r = await client.get("/api/events")
+        self.assertEqual(r.status, 429)
+        self.assertIn(reason, (await r.json())["error"])
+        self.assertEqual((await (await client.get("/api/me")).json())["live_refused"], {"kind": kind, "most": most})
+
     async def test_d8_live_connection_cap(self):
-        """At most LIVE_PER_ONE pages of one signed-in name, or of the guests of one address (all guests come through
-        the ssh tunnel), and LIVE_MAX in all: more are refused (429) with the reason; a closed page frees its place."""
+        """At most LIVE_PER_NAME pages of a signed-in viewer's name, LIVE_PER_GUESTS of the guests of one address (all
+        guests come through the ssh tunnel), and LIVE_MAX of these in all: more are refused (429) with the reason;
+        a closed page frees its place."""
+        self.station.accounts.add("view2", PASSWORD, "viewer")
         await self.login("view1")
-        guest, oper = TestClient(self.client.server), TestClient(self.client.server)
-        self.addAsyncCleanup(guest.close)
-        self.addAsyncCleanup(oper.close)
-        await self.login("oper1", client=oper)
-
-        async def refused(client, reason):
-            with self.assertRaises(aiohttp.WSServerHandshakeError) as caught:
-                await client.ws_connect("/api/events")
-            self.assertEqual(caught.exception.status, 429)
-            r = await client.get("/api/events")                                 # the same, as a plain request
-            self.assertEqual(r.status, 429)
-            self.assertIn(reason, (await r.json())["error"])
-
-        with mock.patch.object(server, "LIVE_MAX", 4), mock.patch.object(server, "LIVE_PER_ONE", 2):
-            mine = [await self.client.ws_connect("/api/events") for _ in range(2)]
-            await refused(self.client, "this name has 2 pages open")
-            guests = [await guest.ws_connect("/api/events") for _ in range(2)]
-            await refused(guest, "guests have 2 pages open")
-            await refused(oper, "4 pages are open on this server")
+        guest, view2 = await self.browser(), await self.browser("view2")
+        with mock.patch.object(server, "LIVE_MAX", 4), mock.patch.object(server, "LIVE_PER_NAME", 2), \
+                mock.patch.object(server, "LIVE_PER_GUESTS", 2):
+            mine = [await self.connected(self.client) for _ in range(2)]
+            await self.refused(self.client, "this name has 2 pages open", "name", 2)
+            guests = [await self.connected(guest) for _ in range(2)]
+            await self.refused(guest, "guests have 2 pages open", "guests", 2)
+            await self.refused(view2, "4 pages are open on this server", "all", 4)
             await mine[0].close()
 
             async def freed():
                 return sum(self.client.app["live"].values()) == 3
             await self.wait(freed, 10, "the place of a closed page")
-            ws = await oper.ws_connect("/api/events")
-            self.assertEqual((await ws.receive_json())["type"], "hello")
+            self.assertIsNone((await (await view2.get("/api/me")).json())["live_refused"])
+            await self.connected(view2)
         self.assertEqual(len(self.station.clients), 4)
         self.assertFalse(any(w.closed for w in mine[1:] + guests))
+
+    async def test_d8_1_operators_always_get_in(self):
+        """D8-1: a refused page showed nothing (the page starts at the first message of its live connection), so that
+        an operator could not stop a run from a new page. Operators and admins are now never refused, and not
+        counted: here the guests' pages fill LIVE_MAX. D8-2: guests have 16 pages of one address, not 8."""
+        oper, admin, viewer = await self.browser("oper1"), await self.browser("admin1"), await self.browser("view1")
+        with mock.patch.object(server, "LIVE_MAX", 16):
+            guests = [await self.connected(self.client) for _ in range(16)]
+            await self.refused(self.client, "guests have 16 pages open", "guests", 16)
+            await self.refused(viewer, "16 pages are open on this server", "all", 16)
+            for client in (oper, admin):
+                self.assertIsNone((await (await client.get("/api/me")).json())["live_refused"])
+                for _ in range(2):
+                    await self.connected(client)
+            self.assertEqual(sum(self.client.app["live"].values()), 16)          # theirs are not counted
+        self.assertEqual(len(self.station.clients), 20)
+        self.assertFalse(any(w.closed for w in guests))
+
+
+class RefusedPageTests(PageScriptCase):
+    def test_d8_1_page_says_why(self):
+        """D8-1: a page whose live connection was refused (too many pages open) stayed at its start picture for ever,
+        with no word. It now asks /api/me, which says why (live_refused), shows that in the start picture (with Sign in
+        for a guest) and once as a toast, in English or Chinese, goes on trying, and starts when it gets in."""
+        with open(STATIC / "i18n" / "zh.json", encoding="utf-8") as f:
+            zh = json.load(f)
+        text = ("This page cannot connect: guests already have {n} pages open, the most allowed. Close one of them or "
+                "sign in, and this page connects by itself.")
+        for lang in ("en", "zh"):
+            with self.subTest(lang):
+                out = self.run_page("""
+                    import { ME, STATE, done, fastTimers, reply, seen, send, sleep, sockets } from "./browser.js";
+                    if (LANG === "zh") localStorage.setItem("xiaolab.lang", "zh");
+                    fastTimers(20);                                     // the waits between tries, shortened
+                    let why = { kind: "guests", most: 16 };
+                    globalThis.answer = (url) => url.startsWith("/static/i18n/zh.json") ? reply(200, ZH)
+                      : url.startsWith("/api/me") ? reply(200, { ...ME, live_refused: why }) : reply(404, { error: "not here" });
+                    await import("./js/app.js");
+                    async function nth(n) {
+                      for (let i = 0; i < 300 && sockets.length < n; i++) await sleep(10);
+                      return sockets[n - 1];
+                    }
+                    (await nth(1)).onclose();               // refused: the browser says only that it closed
+                    const second = await nth(2);
+                    const main = document.getElementById("main");
+                    const shown = main.textContent;
+                    second.onclose();                       // refused again: the same reason, no second toast
+                    const third = await nth(3);
+                    why = null;
+                    third.readyState = 1;
+                    send(third, { type: "hello", me: ME, state: STATE });
+                    await sleep(100);
+                    done({ shown, toasts: seen.toasts, made: seen.made, after: main.textContent, errors: seen.errors });
+                """.replace("LANG", json.dumps(lang)).replace("ZH", json.dumps(zh, ensure_ascii=False)), PAGE_STUBS)
+                want = (zh[text] if lang == "zh" else text).replace("{n}", "16")
+                self.assertIn(want, out["shown"])
+                self.assertIn(zh["Sign in"] if lang == "zh" else "Sign in", out["shown"])
+                self.assertEqual(out["toasts"], [want])
+                self.assertEqual((out["made"], out["errors"]), (["run"], []))       # started when it got in
+                self.assertNotIn(want, out["after"])

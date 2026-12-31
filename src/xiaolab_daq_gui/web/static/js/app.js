@@ -184,7 +184,29 @@ async function reconnect() {
   let me;
   try { me = await get("/api/me"); } catch (err) { connect(); return; }
   if (!me.role) { location.reload(); return; }      // the page loads again and shows the sign-in
+  liveRefused(me.live_refused, !me.user);
   connect();
+}
+
+// The server refuses a live connection when too many pages of viewers or guests are open (D8; never an operator's or
+// an admin's); the browser then says only that the connection closed, so the reason comes with /api/me. A page not
+// started yet showed its start picture for ever (D8-1): the reason is shown there, and once as a toast; the page
+// goes on trying, and starts when it gets in.
+const REFUSED = {
+  name: T("This page cannot connect: this name already has {n} pages open, the most allowed. Close one of them and this page connects by itself."),
+  guests: T("This page cannot connect: guests already have {n} pages open, the most allowed. Close one of them or sign in, and this page connects by itself."),
+  all: T("This page cannot connect: {n} pages are open on this server, the most allowed. When one is closed, this page connects by itself."),
+};
+let refusedShown = "";
+function liveRefused(why, guest) {
+  if (!why || !REFUSED[why.kind]) { refusedShown = ""; return; }
+  const text = t(REFUSED[why.kind], { n: why.most });
+  if (firstHello) {
+    clear(document.getElementById("main"),
+          h("div.notice.error", icon("alert"), h("div", text),
+            guest ? h("button.btn", { type: "button", onclick: () => signIn() }, icon("user"), t("Sign in")) : null));
+  }
+  if (refusedShown !== text) { refusedShown = text; toast(text, "error"); }
 }
 
 function setConnected(on) {

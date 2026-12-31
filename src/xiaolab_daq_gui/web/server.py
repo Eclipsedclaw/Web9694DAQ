@@ -46,8 +46,12 @@ LOGIN_WAIT_MAX_S = 30           # a wrong password: the next try of that name wa
 LOGIN_CHECKS = 2                # password checks at once (scrypt: 16 MB and 50 ms each)
 LOGIN_NAMES_KEPT = 5000         # names with failed tries remembered at most
 VIEWER_THREADS = 4              # threads for the heavy requests of the file and live views, apart (D8)
-LIVE_MAX = 32                   # open pages (live connections) at most (D8) ...
-LIVE_PER_ONE = 8                # ... and of one signed-in name, or of the guests of one address
+LIVE_MAX = 32                   # open pages (live connections) of viewers and guests at most (D8) ...
+LIVE_PER_NAME = 8               # ... of one signed-in viewer's name
+LIVE_PER_GUESTS = 16            # ... of the guests of one address (through ssh -L all come from one, D8-2)
+LIVE_REFUSED = {"name": "this name has {most} pages open (live connections), the most allowed: close one first",
+                "guests": "guests have {most} pages open (live connections), the most allowed: close one first",
+                "all": "{most} pages are open on this server (live connections), the most allowed: close one first"}
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
                                "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
@@ -268,8 +272,9 @@ async def page(request: web.Request) -> web.Response:
 
 # ---- accounts ----
 async def get_me(request):
-    """Who the page belongs to: also for nobody signed in on a server without guests (the sign-in form)."""
-    return web.json_response(me(request))
+    """Who the page belongs to: also for nobody signed in on a server without guests (the sign-in form); and why a
+    live connection of it would be refused now (live_refused: the page asks after one failed, D8-1)."""
+    return web.json_response({**me(request), "live_refused": live_refusal(request)})
 
 
 async def password_try(request: web.Request, name: str, password: str, change: bool = False):
@@ -430,23 +435,38 @@ async def state(request):
     return {"me": me(request), **request.app["station"].state()}
 
 
+def live_key(request: web.Request) -> tuple:
+    return ("name", request["user"]) if request["user"] else ("guest", request.remote)
+
+
+def live_refusal(request: web.Request) -> dict | None:
+    """Why a new live connection (a page) of this request would be refused now, or None (D8): at most LIVE_PER_NAME
+    pages of a signed-in viewer's name, LIVE_PER_GUESTS of the guests of one address, and LIVE_MAX of these in all.
+    Operators and admins are never refused, and not counted, so that one can always open a page with Stop (D8-1)."""
+    if request["role"] is None or rank(request["role"]) >= rank("operator"):
+        return None
+    live, most = request.app["live"], LIVE_PER_NAME if request["user"] else LIVE_PER_GUESTS
+    if live[live_key(request)] >= most:
+        return {"kind": "name" if request["user"] else "guests", "most": most}
+    if sum(live.values()) >= LIVE_MAX:
+        return {"kind": "all", "most": LIVE_MAX}
+    return None
+
+
 @api("viewer")
 async def events(request: web.Request):
     st: Station = request.app["station"]
     origin = request.headers.get("Origin")
     if origin and urlsplit(origin).netloc != request.host:
         raise PermissionError("the live events are for the XIAOLAB DAQ page only")
-    # at most LIVE_PER_ONE pages of one signed-in name, or of the guests of one address, and LIVE_MAX in all (D8: no
-    # limit); counted from here, so that connections still being made count too
-    live = request.app["live"]
-    who = ("name", request["user"]) if request["user"] else ("guest", request.remote)
-    if live[who] >= LIVE_PER_ONE:
-        return fail(429, f"{'this name has' if request['user'] else 'guests have'} {LIVE_PER_ONE} pages open (live "
-                         "connections), the most allowed: close one first")
-    if sum(live.values()) >= LIVE_MAX:
-        return fail(429, f"{LIVE_MAX} pages are open on this server (live connections), the most allowed: close one "
-                         "first")
-    live[who] += 1
+    # the pages of viewers and guests have limits (D8: none), counted from here, so that connections still being made
+    # count too; operators' and admins' pages are not counted (D8-1)
+    refused = live_refusal(request)
+    if refused:
+        return fail(429, LIVE_REFUSED[refused["kind"]].format(**refused))
+    live, who, counted = request.app["live"], live_key(request), rank(request["role"]) < rank("operator")
+    if counted:
+        live[who] += 1
     ws = web.WebSocketResponse(heartbeat=25, max_msg_size=1 << 16)
     client = sender = None
 
@@ -479,9 +499,10 @@ async def events(request: web.Request):
         if client is not None:
             st.remove_client(client)
         request.app["sockets"].discard(ws)
-        live[who] -= 1
-        if live[who] <= 0:
-            del live[who]
+        if counted:
+            live[who] -= 1
+            if live[who] <= 0:
+                del live[who]
     return ws
 
 
@@ -998,7 +1019,7 @@ def create_app(station: Station | None = None) -> web.Application:
     app["background"] = set()
     app["export_lock"] = asyncio.Lock()         # one text export at a time
     app["sockets"] = set()                      # the pages' live connections
-    app["live"] = Counter()                     # ("name", user) or ("guest", address) -> its live connections (D8)
+    app["live"] = Counter()                     # live_key() -> its counted live connections (D8)
     app["viewer_pool"] = ThreadPoolExecutor(VIEWER_THREADS, thread_name_prefix="viewer")   # viewer_work() (D8)
     app["index"] = (STATIC / "index.html").read_text(encoding="utf-8").replace("{{version}}", __version__)
     app.on_response_prepare.append(security_headers)

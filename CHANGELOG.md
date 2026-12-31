@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.143 (2026-12-31)
+
+- Operators always get in; refused pages say why: operators and admins always get a live page; a page refused because too many are open now says why, in English or Chinese, and connects by itself later; guests may have 16 pages (the senior's D8-1, D8-2)
+
 ## v1.0.142 (2026-12-31)
 
 - Pause in Combined keeps the event in full: Pause in the Combined view now keeps the event shown with every sample, so zoom, Reset zoom and the y axis work on it instead of fetching the newest live event; changing Match within, Time 0 or the channels takes the newest event again and says so (E2)
