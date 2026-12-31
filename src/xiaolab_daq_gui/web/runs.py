@@ -598,8 +598,9 @@ class RunManager:
 
     def _signal(self, a: Active, sig: int) -> bool:
         """Through the wrapper, which passes it on; straight to testDAQ if the wrapper has gone. Only to processes
-        that are this run's (their command line says so: a pid can be reused, L5)."""
-        for pid, marker in ((a.wrapper_pid, "xiaolab_daq_gui.web.wrapper"),
+        that are this run's (their command line says so: a pid can be reused, L5; the wrapper's names this run's
+        testdaq.pid, as Kill looks for it: any wrapper's name let another run's wrapper pass, S7)."""
+        for pid, marker in ((a.wrapper_pid, a.path("testdaq.pid")),
                             (self._read_int(a.path("testdaq.pid")), a.path("testdaq.conf"))):
             if pid and pid_runs(pid, marker):
                 try:
@@ -889,7 +890,7 @@ class RunManager:
         if a.proc is not None:
             if a.proc.poll() is None:
                 return None
-        elif pid_runs(a.wrapper_pid, "xiaolab_daq_gui.web.wrapper"):
+        elif pid_runs(a.wrapper_pid, a.path("testdaq.pid")):     # this run's wrapper, not any (S7)
             return None
         code = self._read_int(a.path("testdaq.exit"))
         if code is not None:
