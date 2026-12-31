@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.119 (2026-12-31)
+
+- Old relative start file saved by Save (review): a start configuration that an older version kept as a relative path is taken as a full path, so plain Save works on it again (the senior's S4, E16)
+
 ## v1.0.118 (2026-12-31)
 
 - Very long whole numbers give a clear 400 (review): a request with a whole number of hundreds of digits gets a short error message instead of a bare server error (the senior's S3, D10)

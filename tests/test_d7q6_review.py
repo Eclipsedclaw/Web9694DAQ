@@ -135,5 +135,22 @@ class LongNumberTests(WebTestCase):
                 self.assertTrue((await r.json())["error"].startswith(why), (sign, digits))
 
 
+class RelativeStartFileTests(WebTestCase):
+    async def test_s4_relative_start_file_is_saved_by_save(self):
+        """S4: "testdaq.conf loaded at start" is kept as a full path since B1/B5, but an older web.json may hold a path
+        that counts from the server's working folder: loaded so, plain Save then refused it ("give the whole path of
+        the file"). It is taken as the full path at start now."""
+        rel = os.path.relpath(self.conf)
+        self.assertFalse(os.path.isabs(rel))
+        save_settings(ServerSettings(**{**asdict(self.station.settings), "config_file": rel}))     # as an old web.json
+        await self.client.close()
+        self.client = await self.start_server()
+        await self.login("oper1")
+        c = await (await self.client.get("/api/config")).json()
+        self.assertEqual((c["path"], c["load_error"]), (self.conf, None))
+        r = await self.client.post("/api/config/save", json={}, headers=CHANGE)
+        self.assertEqual(r.status, 200, await r.text())
+
+
 if __name__ == "__main__":
     unittest.main()
