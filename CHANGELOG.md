@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.150 (2026-12-31)
+
+- Record limit pulse_lim from 10: the page now accepts a record limit (pulse_lim) from 10 to 32500 pairs of samples (it was 600), to keep other uses open (the runs keep 600); it needs the testDAQ that takes 10 (950aca4e), installed first; the Check still warns when a limit ends every record inside the trigger window
+
 ## v1.0.149 (2026-12-31)
 
 - Record limit hint about the live analysis: under each board's record limit, and in its tooltip, the Configuration page now says that the live analysis skips runs whose record limit it does not know, so ask data analysis before changing it
