@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.152 (2026-12-31)
+
+- Check says when records end before the trigger: the Check's record-limit warning now says that the records end before the trigger and hold only baseline, no pulse, when 2 x limit - 10 is 2 x pulse_pre or less (25 or less with today's settings) (the senior's review)
+
 ## v1.0.151 (2026-12-31)
 
 - MIT license: the project is now under the MIT license (file LICENSE), and the README says so
