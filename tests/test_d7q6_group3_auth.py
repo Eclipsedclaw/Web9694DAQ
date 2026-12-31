@@ -4,10 +4,16 @@ reviewers' findings (D: the server). None was open to anyone in this installatio
 ssh -L on localhost): they are hardening, and normal use behaves as before."""
 
 import asyncio
+import json
+import os
+import shutil
+import time
+import unittest
 from unittest import mock
 
 from xiaolab_daq_gui.web import server
-from tests.test_web import CHANGE, PASSWORD, WebTestCase
+from xiaolab_daq_gui.web.accounts import SESSION_IDLE_S, SESSION_MAX_S, Sessions
+from tests.test_web import CHANGE, PASSWORD, TMP, WebTestCase
 
 
 class PasswordChangeLimitTests(WebTestCase):
@@ -35,3 +41,31 @@ class PasswordChangeLimitTests(WebTestCase):
         self.assertEqual([a["user"] for a in failed], ["view1", "view1"])
         self.assertEqual((await (await self.client.get("/api/me")).json())["user"], "view1")    # still signed in
         self.assertTrue(self.station.accounts.verify("view1", "a new password 1"))
+
+
+class SessionStoreTests(unittest.TestCase):
+    def test_d13_expired_sign_ins_are_dropped(self):
+        """D13: a sign-in idle longer than SESSION_IDLE_S or older than SESSION_MAX_S was removed only when its token
+        came again, so that sessions.json only grew. Expired ones are now dropped when the store loads and saves."""
+        folder = os.path.abspath(os.path.join(TMP, "d7q6_group3_auth", "sessions"))
+        shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(folder)
+        path = os.path.join(folder, "sessions.json")
+        store = Sessions(path)
+        live, idle, old = store.create("view1"), store.create("view1"), store.create("oper1")
+        now = time.time()
+        store._by_hash[store._key(idle)]["seen"] = now - SESSION_IDLE_S - 60
+        store._by_hash[store._key(old)]["created"] = now - SESSION_MAX_S - 60
+        store.save()                                                # when it saves
+        with open(path, encoding="utf-8") as f:
+            kept = json.load(f)["sessions"]
+        self.assertEqual(list(kept), [store._key(live)])
+        # when it loads: a file with expired sign-ins (as older versions left them), and an entry that is no sign-in
+        kept[store._key(idle)] = {"name": "view1", "created": now - 100, "seen": now - SESSION_IDLE_S - 60, "stamp": None}
+        kept[store._key(old)] = {"name": "oper1", "created": now - SESSION_MAX_S - 60, "seen": now, "stamp": None}
+        kept["not a sign-in"] = {"name": "view1"}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"sessions": kept}, f)
+        again = Sessions(path)
+        self.assertEqual(list(again._by_hash), [store._key(live)])
+        self.assertEqual((again.user(live), again.user(idle), again.user(old)), ("view1", None, None))

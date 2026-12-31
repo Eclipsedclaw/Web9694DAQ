@@ -226,10 +226,29 @@ class Sessions:
                 self._by_hash = json.load(f).get("sessions", {})
         except (OSError, ValueError):
             self._by_hash = {}
+        if not isinstance(self._by_hash, dict):
+            self._by_hash = {}
+        self._drop_expired()
 
     @staticmethod
     def _key(token: str) -> str:
         return hashlib.sha256(token.encode()).hexdigest()
+
+    @staticmethod
+    def _expired(s: dict, now: float) -> bool:
+        return now - s["seen"] > SESSION_IDLE_S or now - s["created"] > SESSION_MAX_S
+
+    def _drop_expired(self) -> None:
+        """Forget the sign-ins that have expired (D13: they were kept until their token came again, so that
+        sessions.json only grew); also entries that are not sign-ins of this server."""
+        now = time.time()
+
+        def live(s) -> bool:
+            try:
+                return not self._expired(s, now)
+            except (KeyError, TypeError):
+                return False
+        self._by_hash = {k: s for k, s in self._by_hash.items() if live(s)}
 
     def create(self, name: str, stamp: str | None = None) -> str:
         token = secrets.token_urlsafe(32)
@@ -247,8 +266,7 @@ class Sessions:
         s = self._by_hash.get(key)
         if s is None:
             return None
-        if now - s["seen"] > SESSION_IDLE_S or now - s["created"] > SESSION_MAX_S or \
-                (stamp is not None and s.get("stamp") != stamp(s["name"])):
+        if self._expired(s, now) or (stamp is not None and s.get("stamp") != stamp(s["name"])):
             del self._by_hash[key]
             self.save()
             return None
@@ -272,5 +290,6 @@ class Sessions:
         self.save()
 
     def save(self) -> None:
+        self._drop_expired()            # (D13)
         self._dirty_at = time.time()
         write_atomic(self.path, json.dumps({"sessions": self._by_hash}) + "\n")
