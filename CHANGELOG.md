@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.144 (2026-12-31)
+
+- Live plots keep their own 2 threads: the live plots now have their own 2 threads, so people opening big data files on the Tools page can no longer stop them (the senior's D8-3)
+
 ## v1.0.143 (2026-12-31)
 
 - Operators always get in; refused pages say why: operators and admins always get a live page; a page refused because too many are open now says why, in English or Chinese, and connects by itself later; guests may have 16 pages (the senior's D8-1, D8-2)
