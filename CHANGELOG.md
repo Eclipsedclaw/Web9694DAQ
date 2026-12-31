@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.140 (2026-12-31)
+
+- Build folder and workspace checked: build.sh refuses a folder name with blanks or other unsafe characters, and a --workspace given on the command line must hold ad9694daqtrigchain; a workspace taken over from the installed service only gets a note (F14)
+
 ## v1.0.139 (2026-12-31)
 
 - Trial builds leave the service alone: build.sh refuses a build with the service into another folder, and --no-service or --unit-dir on the service's own folder, so a trial build can no longer stop or replace the running page (F8)
