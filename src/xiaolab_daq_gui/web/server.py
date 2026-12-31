@@ -246,24 +246,15 @@ async def get_me(request):
     return web.json_response(me(request))
 
 
-async def login(request: web.Request) -> web.Response:
-    st: Station = request.app["station"]
-    try:
-        data = await body(request)
-    except ValueError as err:
-        return fail(400, str(err))
-    name, password = data.get("name", ""), data.get("password", "")
-    if not isinstance(name, str) or not isinstance(password, str) or len(password) > 1024:
-        return fail(400, "name and password are text")
-    name = name.strip().lower()
-    if not NAME.match(name):            # not a name an account can have: not remembered, not logged (A3: every
-        await asyncio.sleep(0.5)        # name, up to 4 MB, was kept in memory and in the activity log)
-        return fail(401, "wrong user name or password")
+async def password_try(request: web.Request, name: str, password: str, change: bool = False):
+    """Check the password of a name under its limit: True or False, or the 429 answer when a try of this name is not
+    allowed yet. Sign-ins and the present password of a password change (change=True; D7: it had no limit, and each
+    check takes 16 MB, as many at once as were sent) count together, as tries of the name."""
     # One password check of a name at a time, and after a wrong password the next try of that name is allowed only
     # after a wait that grows (0.5 s, 1 s, 2 s, ... 30 s): guesses, parallel ones too, cannot pass that limit (A4).
     # A try before then is refused at once, never held: held tries let anyone on the computer keep a name locked
     # out, the right password too (2.3, D6); now the right password signs in at the first try after the wait.
-    app = request.app
+    app, st = request.app, request.app["station"]
     fails, next_try, checking = app["login_fails"], app["login_next"], app["login_checking"]
     wait = next_try.get(name, 0.0) - time.monotonic()
     if name in checking or wait > 0:
@@ -285,11 +276,35 @@ async def login(request: web.Request) -> web.Response:
                 del next_try[k]
         fails[name] = count
         next_try[name] = time.monotonic() + delay
-        st.activity(None, "failed sign-in", name)
+        if change:
+            st.activity(name, "failed own password change", "the present password was not right")
+        else:
+            st.activity(None, "failed sign-in", name)
         await asyncio.sleep(delay)                  # the answer comes when the next try is allowed
-        return fail(401, "wrong user name or password")
+        return False
     fails.pop(name, None)
     next_try.pop(name, None)
+    return True
+
+
+async def login(request: web.Request) -> web.Response:
+    st: Station = request.app["station"]
+    try:
+        data = await body(request)
+    except ValueError as err:
+        return fail(400, str(err))
+    name, password = data.get("name", ""), data.get("password", "")
+    if not isinstance(name, str) or not isinstance(password, str) or len(password) > 1024:
+        return fail(400, "name and password are text")
+    name = name.strip().lower()
+    if not NAME.match(name):            # not a name an account can have: not remembered, not logged (A3: every
+        await asyncio.sleep(0.5)        # name, up to 4 MB, was kept in memory and in the activity log)
+        return fail(401, "wrong user name or password")
+    ok = await password_try(request, name, password)
+    if isinstance(ok, web.Response):
+        return ok
+    if not ok:
+        return fail(401, "wrong user name or password")
     token = st.sessions.create(name, st.accounts.stamp(name))
     st.accounts.touch_login(name)
     st.activity(name, "signed in")
@@ -314,7 +329,10 @@ async def change_password(request):
     if not request["user"]:
         return fail(401, "sign in first")                   # not signed in: 401, as everywhere (S7)
     data = await body(request)
-    if not await asyncio.to_thread(st.accounts.verify, request["user"], str(data.get("old", ""))):
+    ok = await password_try(request, request["user"], str(data.get("old", "")), change=True)   # the limit of sign-ins (D7)
+    if isinstance(ok, web.Response):
+        return ok
+    if not ok:
         raise PermissionError("the present password is not right")
     await asyncio.to_thread(st.accounts.set_password, request["user"], str(data.get("new", "")))
     st.sessions.end_user(request["user"], keep=request["token"], stamp=st.accounts.stamp(request["user"]))
