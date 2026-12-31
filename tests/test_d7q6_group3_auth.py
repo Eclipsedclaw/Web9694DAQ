@@ -140,3 +140,27 @@ class LiveConnectionEndTests(WebTestCase):
         self.assertEqual(await self.closed(theirs), (WSCloseCode.POLICY_VIOLATION, "sign in again"))
         await self.settled(2)               # this browser's (now admin1) and someone's
         self.assertFalse(mine.closed or someone.closed)
+
+
+class CrossSiteTests(WebTestCase):
+    async def test_d17_reads_from_other_pages_refused(self):
+        """D17: GET and HEAD of /api/ had no cross-site check (only changes had one), so that another site's page, or
+        another program's on this computer (another port is the same site), could have the browser read them with
+        its sign-in. Now a request the browser marks cross-site or same-site, or with an Origin of another host, is
+        refused; the page's own requests (same-origin), an address typed (none), and scripts or curl (no such
+        header) pass as before."""
+        await self.login("view1")
+        own = str(self.client.make_url("/").origin())
+        for headers, status in (({"Sec-Fetch-Site": "cross-site"}, 403), ({"Sec-Fetch-Site": "same-site"}, 403),
+                                ({"Origin": "http://evil.example"}, 403), ({"Origin": "http://localhost:8790"}, 403),
+                                ({"Origin": "null"}, 403),
+                                ({"Sec-Fetch-Site": "same-origin"}, 200), ({"Sec-Fetch-Site": "none"}, 200),
+                                ({"Sec-Fetch-Site": "same-origin", "Origin": own}, 200), ({}, 200)):
+            for method in ("GET", "HEAD"):
+                r = await self.client.request(method, "/api/state", headers=headers)
+                self.assertEqual(r.status, status, (method, headers))
+        r = await self.client.get("/api/me", headers={"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual((r.status, (await r.json())["error"]),
+                         (403, "the XIAOLAB DAQ interface answers its own page only"))
+        r = await self.client.get("/", headers={"Sec-Fetch-Site": "cross-site"})     # the page itself: not refused
+        self.assertEqual(r.status, 200)
