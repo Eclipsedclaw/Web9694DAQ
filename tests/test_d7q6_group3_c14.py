@@ -1,0 +1,214 @@
+"""C14 and the senior's run-end items (S6, S7, O3) of the full check of v1.0.41 (report 261230_web9694daq_check; the
+user's card D7Q6, 2026-12-30: fix all), each test failing on the code before its fix.
+
+C14 (option a, the lab manager): a run without the .dat file has testDAQ write its parts into the server's own folder
+(state folder/display_only/RUN), and the server deletes each part once read. While no server ran nobody did, and the
+state disk filled. Now the wrapper, which outlives the server, deletes the parts testDAQ has finished while no server
+runs (none holds the state folder's lock): only in that folder, given at the run's start, only by the parts' names,
+never the newest; a server that comes back says which parts it could not read, and the run goes on."""
+
+import asyncio
+import contextlib
+import fcntl
+import io
+import json
+import os
+import shutil
+import sys
+import time
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from xiaolab_daq_gui.core.daqconfig import save_config
+from xiaolab_daq_gui.web import runs as runs_module
+from xiaolab_daq_gui.web import wrapper as wrapper_module
+from tests.test_d7q6_group3_run import TMP, station
+from tests.test_web import write_dat
+
+
+def folder(name):
+    root = os.path.abspath(os.path.join(TMP, "d7q6_group3_c14", name))
+    shutil.rmtree(root, ignore_errors=True)
+    os.makedirs(root)
+    return root
+
+
+def part(k):
+    """testDAQ's name of a run's k-th part (testDAQ.cpp openFile)."""
+    return f"run00000_file{k:04d}_20261231_1500{k:02d}.dat"
+
+
+@contextlib.contextmanager
+def server_lock(state):
+    """The state folder's lock, as a running server holds it (Station._lock_state)."""
+    fd = os.open(os.path.join(state, "server.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+# ---- C14 ----
+class WrapperPartsTests(unittest.TestCase):
+    def setUp(self):
+        self.root = folder(self.id().rsplit(".", 1)[-1])
+        self.state = os.path.join(self.root, "state")
+        self.parts = os.path.join(self.state, "display_only", "20261231_150000")
+        os.makedirs(self.parts)
+        with server_lock(self.state):           # a server ran here once: its lock file is there
+            pass
+
+    def write(self, where, names):
+        for name in names:
+            with open(os.path.join(where, name), "wb") as f:
+                f.write(b"part")
+
+    def test_finished_parts_only(self):
+        """No server runs: the parts testDAQ has finished go; the newest (it writes it), files not named as its
+        parts and links stay, and so does what a link points to."""
+        names = [part(k) for k in range(1, 5)]
+        others = ["notes.txt", "run00000_file0009_x.dat", part(10) + ".part"]
+        self.write(self.parts, names + others)
+        data = os.path.join(self.root, "data")
+        os.makedirs(data)
+        self.write(data, ["kept.dat"])
+        os.symlink(os.path.join(data, "kept.dat"), os.path.join(self.parts, part(0)))
+        self.assertEqual(wrapper_module.drop_finished_parts(self.state, self.parts), names[:3])
+        self.assertEqual(sorted(os.listdir(self.parts)), sorted([part(0), names[3]] + others))
+        self.assertEqual(os.listdir(data), ["kept.dat"])
+
+    def test_not_while_a_server_runs(self):
+        """A server that runs holds the lock: it reads the parts and deletes them itself, the wrapper deletes none. A
+        part gone already is no error."""
+        names = [part(k) for k in range(4)]
+        self.write(self.parts, names)
+        with server_lock(self.state):
+            self.assertEqual(wrapper_module.drop_finished_parts(self.state, self.parts), [])
+        self.assertEqual(sorted(os.listdir(self.parts)), names)
+        listed = wrapper_module.finished_parts(self.parts)
+        os.remove(listed[0])                    # the server deleted it between the look and the deletion
+        with mock.patch.object(wrapper_module, "finished_parts", return_value=listed):
+            self.assertEqual(wrapper_module.drop_finished_parts(self.state, self.parts), names[1:3])
+        self.assertEqual(os.listdir(self.parts), [names[3]])
+
+    def test_only_in_its_own_folder(self):
+        """Never in a folder that is not one of the server's own in display_only: a data folder, a link in
+        display_only to a data folder, a folder deeper down."""
+        data = os.path.join(self.root, "data", "run00042")
+        deeper = os.path.join(self.parts, "deeper")
+        link = os.path.join(self.state, "display_only", "link")
+        for where in (data, deeper):
+            os.makedirs(where)
+            self.write(where, [part(k) for k in range(3)])
+        os.symlink(data, link)
+        for where in (data, deeper, link, os.path.join(self.state, "display_only")):
+            self.assertEqual(wrapper_module.drop_finished_parts(self.state, where), [])
+        self.assertEqual(sorted(os.listdir(data)), [part(k) for k in range(3)])
+        self.assertEqual(sorted(os.listdir(deeper)), [part(k) for k in range(3)])
+
+    def run_wrapper(self, options):
+        """The wrapper (its parts looked at every 0.05 s) around a testDAQ that writes four parts one after the
+        other; returns what it printed and the exit code it wrote."""
+        script = ("import os, sys, time\n"
+                  "for k in range(4):\n"
+                  f"    with open(os.path.join({self.parts!r}, 'run00000_file%04d_20261231_1500%02d.dat' % (k, k)),"
+                  " 'wb') as f:\n"
+                  "        f.write(b'part')\n"
+                  "    time.sleep(0.3)\n")
+        exit_file = os.path.join(self.root, "testdaq.exit")
+        out = io.StringIO()
+        with mock.patch.object(wrapper_module, "CHECK_S", 0.05), mock.patch.object(wrapper_module.signal, "signal"), \
+                contextlib.redirect_stdout(out):
+            wrapper_module.main(["--pid-file", os.path.join(self.root, "testdaq.pid"), "--exit-file", exit_file]
+                                + options + ["--", sys.executable, "-c", script])
+        with open(exit_file) as f:
+            return out.getvalue(), f.read().strip()
+
+    def test_wrapper_while_no_server_runs(self):
+        """A run without the .dat file: while testDAQ runs, the wrapper deletes each part it has finished and says so
+        in the run's log; the newest stays. A run with the .dat file (no such options): every file stays."""
+        printed, code = self.run_wrapper(["--state-dir", self.state, "--display-dir", self.parts])
+        self.assertEqual((os.listdir(self.parts), code), ([part(3)], "0"))
+        self.assertIn(f"no web server runs: deleted {part(0)}", printed)
+        os.remove(os.path.join(self.parts, part(3)))
+        printed, code = self.run_wrapper([])
+        self.assertEqual((sorted(os.listdir(self.parts)), printed, code), ([part(k) for k in range(4)], "", "0"))
+
+
+class ServerSideTests(unittest.TestCase):
+    def fake_popen(self, cmd, **_):
+        self.cmd = cmd
+        return SimpleNamespace(pid=0, poll=lambda: None)
+
+    def test_start_gives_its_own_folder(self):
+        """The server gives the wrapper the run's folder in its state folder at the start, and only for a run without
+        the .dat file."""
+        root = folder("start")
+        st = station(root)
+        rm = runs_module.RunManager(st)
+        st.cfg.global_config.writeRawFile = 0
+        with mock.patch.object(runs_module.subprocess, "Popen", side_effect=self.fake_popen):
+            run_dir = rm.start("oper1", display_only_ok=True)
+        own = os.path.join(st.state_dir, "display_only", os.path.basename(run_dir))
+        self.assertEqual(self.cmd[self.cmd.index("--") - 4:self.cmd.index("--")],
+                         ["--state-dir", str(st.state_dir), "--display-dir", own])
+        self.assertEqual(wrapper_module.own_display_dir(st.state_dir, own), own)
+        rm.active.log_file.close()
+        rm.active = None
+        st.cfg.global_config.writeRawFile = 1
+        with mock.patch.object(runs_module.subprocess, "Popen", side_effect=self.fake_popen):
+            rm.start("oper1")
+        self.assertFalse({"--state-dir", "--display-dir"} & set(self.cmd))
+        rm.active.log_file.close()
+
+    def test_server_back_after_parts_went(self):
+        """The server is away while testDAQ writes five parts; the wrapper deletes the four it has finished. The server
+        that comes back follows the run, reads the part still there, says which four it could not read (their
+        waveforms are not in the counts) and the run goes on. While it runs, the wrapper deletes nothing more."""
+        root = folder("back")
+        st = station(root)
+        name = "20261231_150000"
+        run_dir, parts = os.path.join(root, "runs", name), os.path.join(st.state_dir, "display_only", name)
+        os.makedirs(run_dir)
+        os.makedirs(parts)
+        cfg = st.cfg.copy()
+        cfg.global_config.rawdataFileDir = parts
+        save_config(cfg, os.path.join(run_dir, "testdaq.conf"))
+        for k in range(5):
+            write_dat(os.path.join(parts, part(k)), [(10010, 1000 * k + j, 0) for j in range(3)])
+        with open(os.path.join(run_dir, "testdaq.log"), "w", encoding="utf-8") as f:
+            f.write("".join(f"data file {os.path.join(parts, part(k))}\n" for k in range(5)))
+        with open(os.path.join(st.state_dir, "current_run.json"), "w", encoding="utf-8") as f:
+            json.dump({"run_dir": run_dir, "wrapper_pid": 0, "started": time.time() - 100, "display_dir": parts}, f)
+        with server_lock(st.state_dir):         # the server ran, and is away now
+            pass
+        self.assertEqual(wrapper_module.drop_finished_parts(str(st.state_dir), parts), [part(k) for k in range(4)])
+
+        rm = runs_module.RunManager(st)
+        with server_lock(st.state_dir):         # the server is back
+            rm.reattach()
+            a = rm.active
+            self.assertEqual(a.display_dir, parts)
+            a.proc = SimpleNamespace(poll=lambda: None)     # the wrapper still runs
+            rm._read_log(a)
+            asyncio.run(rm._poll_data(a))
+            self.assertEqual(a.stats.totals()["waveforms"], 3)
+            self.assertEqual(a.problems, [f"4 part(s) of the data were deleted while this server was away, before it "
+                                          f"read them ({part(0)} to {part(3)}): their waveforms are not in the counts"])
+            self.assertEqual((rm.active, rm._ended(a), a.ending, a.stop_sent_at), (a, None, False, None))
+            write_dat(os.path.join(parts, part(5)), [(10010, 5000, 0)])     # testDAQ opens the next part
+            with open(os.path.join(run_dir, "testdaq.log"), "a", encoding="utf-8") as f:
+                f.write(f"data file {os.path.join(parts, part(5))}\n")
+            self.assertEqual(wrapper_module.drop_finished_parts(str(st.state_dir), parts), [])
+            rm._read_log(a)
+            asyncio.run(rm._poll_data(a))       # the server reads part 4 to its end and deletes it itself
+            self.assertEqual((os.listdir(parts), a.stats.totals()["waveforms"], len(a.problems)), ([part(5)], 4, 1))
+        for f in a.followers:
+            f.close()
+        a.log_file.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

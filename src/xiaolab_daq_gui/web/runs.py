@@ -19,7 +19,8 @@ note as it is now and a line per edit; the run folder's testdaq.conf keeps the n
 
 A run without the .dat file (writeRawFile = 0) is shown live all the same: testDAQ writes its parts into a folder
 of the server's own (state folder/display_only/RUN), the live view reads them, each part is deleted once read (at
-most DISPLAY_PARTS wait on the disk) and the folder when the run ends. Nothing of the data is kept.
+most DISPLAY_PARTS wait on the disk) and the folder when the run ends. Nothing of the data is kept. While no server
+runs, the wrapper deletes the parts testDAQ has finished (C14); a server that comes back says which it could not read.
 """
 
 from __future__ import annotations
@@ -55,6 +56,7 @@ from xiaolab_daq_gui.core.testdaq_output import OutputParser, is_error_line
 from xiaolab_daq_gui.web.files import (TTT_NS, channel_view, combined_view, reference_lines, sample_histogram, side_conf,
                                       spectrum_db, stats_view)
 from xiaolab_daq_gui.web.settings import PROJECT, write_atomic
+from xiaolab_daq_gui.web.wrapper import DISPLAY_FOLDER, own_display_dir
 
 KILL_AFTER_S = 15           # Kill is offered when testDAQ has not ended this long after Stop
 OVERDUE_STOP_S = 120        # testDAQ still running this long after its run time (it hangs): the server sends Stop ...
@@ -166,7 +168,6 @@ HIST_SAMPLES = 1 << 20        # and in such a histogram
 DATA_NAME_TIME = re.compile(r"_(\d{8}_\d{6})\.dat$")     # testDAQ's data file names end with the time they were opened
 RUN_FOLDER = re.compile(r"^\d{8}_\d{6}")      # a run folder's name: the date and time of its start
 CHUNK = 5000                  # records counted between two looks at the server's other work (L3)
-DISPLAY_FOLDER = "display_only"     # in the state folder: the parts of the runs without the .dat file
 PART_BYTES = 2 << 30          # testDAQ's RAWFILESIZELIMIT: a new part after 2 GiB
 DISPLAY_PARTS = 2             # such parts on the disk at most: the one testDAQ writes and the one being read
 KEEP_SAMPLES = 4_000_000      # samples kept in memory when such a run ends, for the combined view of its end
@@ -429,7 +430,10 @@ class RunManager:
                 if shutil.which("stdbuf"):          # line by line into the log, so the page sees every line at once
                     daq = ["stdbuf", "-oL", "-eL"] + daq
             cmd = [sys.executable, "-m", "xiaolab_daq_gui.web.wrapper", "--pid-file", os.path.join(run_dir, "testdaq.pid"),
-                   "--exit-file", os.path.join(run_dir, "testdaq.exit"), "--"] + daq
+                   "--exit-file", os.path.join(run_dir, "testdaq.exit")]
+            if display_dir:             # the wrapper deletes its finished parts while no server runs (C14)
+                cmd += ["--state-dir", str(st.state_dir), "--display-dir", display_dir]
+            cmd += ["--"] + daq
             env = dict(os.environ, PYTHONPATH=str(PROJECT / "src"), PYTHONUNBUFFERED="1", OMP_NUM_THREADS="1",
                        OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
             with open(os.path.join(run_dir, "testdaq.log"), "w", encoding="utf-8") as log:
@@ -740,7 +744,8 @@ class RunManager:
         and an older file is closed once read to its end after a newer one began (L16). A read that fails (an NFS
         error) is tried again at the next poll from where it stopped; a damaged file is said once and not read
         further (C1/L2: both started the file again from byte 0). A run without the .dat file deletes each part once
-        read, and skips the oldest when testDAQ is DISPLAY_PARTS ahead of it (the disk holds two parts at most)."""
+        read, and skips the oldest when testDAQ is DISPLAY_PARTS ahead of it (the disk holds two parts at most); a part
+        deleted before it read it (while no server ran) is said (C14)."""
         out = []
         last = len(a.followers) - 1
         for i, f in enumerate(a.followers):
@@ -780,15 +785,21 @@ class RunManager:
             f.finished = True
             f.close()
             a.problems.append(f"the live view fell behind testDAQ: the rest of {os.path.basename(f.path)} was skipped")
+        missed = []
         for f in a.followers[:-1] if a.display_dir else []:     # not the part testDAQ writes
             if (f.finished or f.damaged) and f.path not in a.display_gone:
                 a.display_gone.append(f.path)
                 try:
                     os.remove(f.path)
-                except FileNotFoundError:   # deleted by the server before this one
-                    pass
+                except FileNotFoundError:   # deleted while this server was away (by the one before or the wrapper)
+                    if f.size is None or f.bytes_read < f.size:     # and not read to its end: not counted (C14)
+                        missed.append(os.path.basename(f.path))
                 except OSError as err:
                     a.problems.append(f"could not delete {f.path}: {err.strerror or err}")
+        if missed:                          # the run goes on; its counts say what they lack
+            a.problems.append(f"{len(missed)} part(s) of the data were deleted while this server was away, before it "
+                              f"read them ({missed[0]}{' to ' + missed[-1] if len(missed) > 1 else ''}): their "
+                              "waveforms are not in the counts")
         return out
 
     @staticmethod
@@ -1110,11 +1121,7 @@ class RunManager:
         """The folder current_run.json names for the parts of a run without the .dat file, only when it is one of the
         server's own (its parent is the state folder's display_only): the server deletes the parts in it and then the
         folder, so a record that names another folder (a data folder) must not make it delete anything (2.4)."""
-        path = info.get("display_dir")
-        if not isinstance(path, str) or not path:
-            return ""
-        own = os.path.realpath(os.path.join(self.station.state_dir, DISPLAY_FOLDER))
-        return path if os.path.dirname(os.path.realpath(path)) == own else ""
+        return own_display_dir(self.station.state_dir, info.get("display_dir"))     # the wrapper's test too (C14)
 
     def _not_followed(self, why: str) -> None:
         """The run of the server before cannot be followed: said in the activity and, while its testDAQ goes, on the
