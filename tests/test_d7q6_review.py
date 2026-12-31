@@ -42,5 +42,43 @@ class EndingAgeTests(PageCase):
                                "ending": "", "errors": []})
 
 
+class NoteClashTests(PageCase):
+    def test_s1_note_typed_kept_when_both_changed_the_boards(self):
+        """S1: B12 keeps a note typed while it goes, but when both pages had changed the list of boards meanwhile (B7),
+        the page took the other's configuration, with the server's note of before in the box, and sent that note:
+        "Cs-137 at 10 cm, HV 1450 V" went, then "the note of before", and the message spoke only of the boards (the
+        senior reviewer's run). Now the box keeps what was typed over that, and the second try sends it."""
+        out = self.run_page(config_page(r"""
+            const clone = (x) => JSON.parse(JSON.stringify(x));
+            const extra = { ...clone(CONF.config.boards[0]), brdID: 77, IP: "0.77" };
+            const other = { ...CONF, version: CONF.version + 1,             // someone else added a board meanwhile
+                            config: { ...CONF.config, boards: [...clone(CONF.config.boards), extra] } };
+            const notes = [];
+            let answerFirst = null;
+            globalThis.answer = (url, opts) => {
+              if (url.startsWith("/api/config")) return reply(200, { ...other, version: other.version + 5, config: JSON.parse(opts.body).config });
+              if (!url.startsWith("/api/note")) return reply(404, { error: "not here" });
+              notes.push(JSON.parse(opts.body).note);
+              if (notes.length === 1) return new Promise((ok) => { answerFirst = ok; });     // on its way
+              return reply(200, { ...other, version: other.version + 1, note: notes[notes.length - 1] });
+            };
+            const root = document.createElement("main");
+            const page = configPage(root, app);
+            const box = byLabel(root, "Note");
+            box.value = "__TYPED__";
+            box.fire("input");                                     // sent 600 ms after the last key
+            for (let i = 0; i < 100 && !answerFirst; i++) await sleep(20);
+            findAll(root, (n) => n.tagName === "BUTTON" && n.textContent.includes("Add board"))[0].fire("click");   // this page too
+            app.state.config = other;                              // the other's message, while the note goes
+            page.update("config", { type: "config", config: other });
+            answerFirst(reply(409, { error: "changed by someone else meanwhile", conflict: true, current: other }));
+            for (let i = 0; i < 100 && notes.length < 2; i++) await sleep(20);
+            await sleep(700);
+            done({ notes, shown: box.value, toasts: document.getElementById("toasts").children.map((c) => c.textContent) });
+        """.replace("__TYPED__", TYPED)))
+        self.assertEqual((out["notes"], out["shown"], out["errors"]), ([TYPED, TYPED], TYPED, []))
+        self.assertTrue([x for x in out["toasts"] if "added, removed or moved boards" in x], out["toasts"])
+
+
 if __name__ == "__main__":
     unittest.main()

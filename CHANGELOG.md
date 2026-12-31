@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.116 (2026-12-31)
+
+- A typed note survives a clash of boards (review): a note typed while someone else also changed the list of boards is no longer replaced by the old note when it is sent again (the senior's S1, B12 with B7)
+
 ## v1.0.115 (2026-12-31)
 
 - No lag line while last data are read (review): at the end of a run, while its last data are read, the plots no longer say they lag behind the run, since testDAQ has already stopped (the senior's S5, C10)

@@ -224,7 +224,12 @@ export function configPage(root, app) {
       c = await put("/api/note", { note: noteInput.value, base: version }, { keepalive: leaving }).finally(() => { noteGoing = false; });
     } catch (err) {
       if (conflict(err) && !second) {          // the configuration changed meanwhile: onto it, and the note again
-        if (!rebase(err.data.current)) { adopt(err.data.current); toast(t(BOARDS_CLASH), "error"); }   // (B7)
+        if (!rebase(err.data.current)) {       // (B7); the box keeps the note typed, which goes again (S1: adopt()
+          const typed = noteInput.value;       // put the server's note of before into it, and that one was sent)
+          adopt(err.data.current);
+          noteInput.value = typed;
+          toast(t(BOARDS_CLASH), "error");
+        }
         if (!same(model, base)) wanted = true;
         return putNote(true);
       }
