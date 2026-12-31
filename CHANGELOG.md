@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.130 (2026-12-31)
+
+- Huge numbers in Settings give a clear 400: a number like 9**400 on the Settings page is a clear 400; in web.json it falls back to the default and the server still starts (O1)
+
 ## v1.0.129 (2026-12-31)
 
 - Shell check on the raw folder testDAQ gets: a relative raw folder of a configuration kept in a folder like "my confs" or "a;b" is refused before the start (3b, B14)

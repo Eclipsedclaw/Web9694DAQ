@@ -96,13 +96,16 @@ def coerce(name: str, value, default):
     if isinstance(default, int):
         if isinstance(value, bool) or not isinstance(value, (int, float, str)):
             raise ValueError(f"{name} must be a whole number")
-        try:
-            number = float(value)
-        except ValueError:
-            raise ValueError(f"{name} must be a whole number") from None
-        if not math.isfinite(number) or number != int(number):
-            raise ValueError(f"{name} must be a whole number")
-        number = int(number)
+        if isinstance(value, int):      # not through float(): an int too large for one (9**400) raised OverflowError,
+            number = value              # a bare 500, and in web.json it stopped the server's start (O1; as whole())
+        else:
+            try:
+                number = float(value)
+            except ValueError:
+                raise ValueError(f"{name} must be a whole number") from None
+            if not math.isfinite(number) or number != int(number):
+                raise ValueError(f"{name} must be a whole number")
+            number = int(number)
         if name == "refresh_ms" and not 100 <= number <= 5000:
             raise ValueError("refresh_ms must be from 100 to 5000")
         if name == "finish_read_s" and not 0 <= number <= 600:
@@ -136,7 +139,7 @@ def load_settings(path: Path | None = None) -> ServerSettings:
                 value = 1_000_000       # an older web.json (up to 1e9 before D16): the limit, not the default (S8)
             try:
                 setattr(out, f.name, coerce(f.name, value, getattr(out, f.name)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 pass                    # a broken value: the default stays
     return out
 
