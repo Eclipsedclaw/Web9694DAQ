@@ -603,6 +603,7 @@ export function configPage(root, app) {
     clearTimeout(retryTimer);
     timer = noteTimer = null;
     wanted = noteWanted = false;
+    noteUnsent = false;                        // else the box no longer took the server's note until one was sent (S2)
     setUnsent(null);
     if (pumping) await pumping.catch(() => {});      // the write going ends first: the new configuration comes after it
     return true;

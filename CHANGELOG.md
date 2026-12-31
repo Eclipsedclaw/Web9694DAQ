@@ -8,6 +8,10 @@ the new version.
 
 ## Unreleased
 
+## v1.0.117 (2026-12-31)
+
+- Discard lets the note box follow again (review): after Discard, the note box follows other people's note changes again right away (the senior's S2)
+
 ## v1.0.116 (2026-12-31)
 
 - A typed note survives a clash of boards (review): a note typed while someone else also changed the list of boards is no longer replaced by the old note when it is sent again (the senior's S1, B12 with B7)
